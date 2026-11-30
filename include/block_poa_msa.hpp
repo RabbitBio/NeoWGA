@@ -54,6 +54,17 @@ inline std::vector<EditOp> banded_global_affine_nw(
         return ops;
     }
 
+    if (len_h == len_q && std::memcmp(hub, qry, len_h) == 0) {
+        bool any_n = false;
+        for (uint32_t k = 0; k < len_h; ++k) {
+            if (hub[k] >= 4u) { any_n = true; break; }
+        }
+        if (!any_n) {
+            ops.assign(len_h, EditOp::MATCH_MISMATCH);
+            return ops;
+        }
+    }
+
     int diff = std::abs(static_cast<int>(len_q) - static_cast<int>(len_h));
     int bw = std::max(38, diff + 26);
     if (static_cast<size_t>(len_h + 1) * static_cast<size_t>(2 * bw + 3) > 8000000ull) {
@@ -72,7 +83,6 @@ inline std::vector<EditOp> banded_global_affine_nw(
     static thread_local std::vector<int32_t> H_prev, H_cur, E_col;
     size_t req_tr = static_cast<size_t>(len_h + 1) * static_cast<size_t>(W);
     if (trace.size() < req_tr) trace.resize(req_tr);
-    std::memset(trace.data(), 0, req_tr);
     H_prev.assign(W, NEG);
     H_cur.assign(W, NEG);
     E_col.assign(W, NEG);
@@ -82,17 +92,17 @@ inline std::vector<EditOp> banded_global_affine_nw(
         int d = band_d(0, j);
         if (d < 0 || d >= W) break;
         H_prev[d] = -(go + j * ge);
-        trace[0 * W + d] = 2u | (j > 1 ? 8u : 0u);
     }
 
     for (int i = 1; i <= static_cast<int>(len_h); ++i) {
-        std::fill(H_cur.begin(), H_cur.end(), NEG);
+        int d_lo = std::max(0, bw - i);
+        int d_hi = std::min(W - 1, static_cast<int>(len_q) - i + bw);
+        for (int d = std::max(0, d_lo - 1); d <= std::min(W - 1, d_hi + 1); ++d) H_cur[d] = NEG;
         int32_t F = NEG;
         uint8_t bh = hub[i - 1];
 
-        for (int d = 0; d < W; ++d) {
+        for (int d = d_lo; d <= d_hi; ++d) {
             int j = band_j(i, d);
-            if (j < 0 || j > static_cast<int>(len_q)) continue;
 
             uint8_t tr = 0;
             int32_t e_val = NEG;
@@ -286,7 +296,6 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
     static thread_local std::vector<int32_t> H_prev, H_cur, E_col;
     size_t req_tr = static_cast<size_t>(LA + 1) * static_cast<size_t>(W);
     if (trace.size() < req_tr) trace.resize(req_tr);
-    std::memset(trace.data(), 0, req_tr);
     H_prev.assign(W, NEG);
     H_cur.assign(W, NEG);
     E_col.assign(W, NEG);
@@ -307,17 +316,17 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
         int d = band_d(0, j);
         if (d < 0 || d >= W) break;
         H_prev[d] = -(go_base + j * ge_base);
-        trace[0 * W + d] = 2u | (j > 1 ? 8u : 0u);
     }
 
     for (int i = 1; i <= static_cast<int>(LA); ++i) {
-        std::fill(H_cur.begin(), H_cur.end(), NEG);
+        int d_lo = std::max(0, bw - i);
+        int d_hi = std::min(W - 1, static_cast<int>(LB) - i + bw);
+        for (int d = std::max(0, d_lo - 1); d <= std::min(W - 1, d_hi + 1); ++d) H_cur[d] = NEG;
         int32_t F = NEG;
         const ProfCol& ca = A_cols[i - 1];
 
-        for (int d = 0; d < W; ++d) {
+        for (int d = d_lo; d <= d_hi; ++d) {
             int j = band_j(i, d);
-            if (j < 0 || j > static_cast<int>(LB)) continue;
 
             const int64_t cb_nb = (j > 0) ? static_cast<int64_t>(B_cols[j - 1].n_base) : b_tot;
             const int64_t cb_ng = (j > 0) ? static_cast<int64_t>(B_cols[j - 1].n_gap)  : 0;

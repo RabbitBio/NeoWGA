@@ -653,6 +653,21 @@ inline bool crosses_sentinel_n(const uint8_t* seq, uint32_t s, uint32_t e) {
     return false;
 }
 
+// Detect genuine intra-scaffold assembly `NNNN...NNNN` gaps (`>= min_run` consecutive ambiguous bases)
+// without splitting across isolated 1..5 bp sequencing base-call `N`s!
+inline bool has_assembly_n_gap(const uint8_t* seq, uint32_t s, uint32_t e, uint32_t min_run = 20u) {
+    if (e <= s || (e - s) < min_run) return false;
+    uint32_t run = 0;
+    for (uint32_t i = s; i < e; ++i) {
+        if (seq[i] >= 4u) {
+            if (++run >= min_run) return true;
+        } else {
+            run = 0;
+        }
+    }
+    return false;
+}
+
 inline void bar_extend_terminal_flanks(
     std::vector<RawHSP>& sub,
     const uint8_t* seq_a, uint32_t win_len_a,
@@ -935,14 +950,18 @@ inline void chain_hsps_to_segments(
             if (ci > 0 && chain_scores[ci] * 3 < chain_scores[0]) continue;
             const auto& backbone = chains[ci];
             if (ci == 0 && backbone.front().sa >= 28 && backbone.front().sb >= 28 &&
-                backbone.front().sa <= 3400 && backbone.front().sb <= 3400) {
+                backbone.front().sa <= 3400 && backbone.front().sb <= 3400 &&
+                !has_assembly_n_gap(seq_a, 0, backbone.front().sa, 120u) &&
+                !has_assembly_n_gap(seq_b, 0, backbone.front().sb, 120u)) {
                 direct_banded_local_sw(seq_a, 0, backbone.front().sa, seq_b, 0, backbone.front().sb, high_gc, 1150, rescued_micro_hsps);
             }
             for (size_t k = 0; k + 1 < backbone.size(); ++k) {
                 if (backbone[k + 1].sa > backbone[k].ea + 26 && backbone[k + 1].sb > backbone[k].eb + 26) {
                     uint32_t ga = backbone[k + 1].sa - backbone[k].ea;
                     uint32_t gb = backbone[k + 1].sb - backbone[k].eb;
-                    if (ga <= 4400 && gb <= 4400) {
+                    if (ga <= 4400 && gb <= 4400 &&
+                        !has_assembly_n_gap(seq_a, backbone[k].ea, backbone[k + 1].sa, 120u) &&
+                        !has_assembly_n_gap(seq_b, backbone[k].eb, backbone[k + 1].sb, 120u)) {
                         direct_banded_local_sw(seq_a, backbone[k].ea, backbone[k + 1].sa, seq_b, backbone[k].eb, backbone[k + 1].sb, high_gc, 1120, rescued_micro_hsps);
                     }
                 }
@@ -950,7 +969,9 @@ inline void chain_hsps_to_segments(
             if (ci == 0 && win_len_a > backbone.back().ea + 28 && win_len_b > backbone.back().eb + 28) {
                 uint32_t ta = win_len_a - backbone.back().ea;
                 uint32_t tb = win_len_b - backbone.back().eb;
-                if (ta <= 3400 && tb <= 3400) {
+                if (ta <= 3400 && tb <= 3400 &&
+                    !has_assembly_n_gap(seq_a, backbone.back().ea, win_len_a, 120u) &&
+                    !has_assembly_n_gap(seq_b, backbone.back().eb, win_len_b, 120u)) {
                     direct_banded_local_sw(seq_a, backbone.back().ea, win_len_a, seq_b, backbone.back().eb, win_len_b, high_gc, 1150, rescued_micro_hsps);
                 }
             }
@@ -1031,7 +1052,11 @@ inline void chain_hsps_to_segments(
             if (!sub.empty()) {
                 int32_t ga = static_cast<int32_t>(h.sa) - static_cast<int32_t>(sub.back().ea);
                 int32_t gb = static_cast<int32_t>(h.sb) - static_cast<int32_t>(sub.back().eb);
-                if (ga > 1100 || gb > 1100 || std::abs(ga - gb) > 56) {
+                // Split only across large >= 450 bp scaffold gaps so 100-bp Hi-C/mate-pair spacers keep flanking CNEs intact!
+                bool crosses_ngap =
+                    (ga >= 450 && has_assembly_n_gap(seq_a, sub.back().ea, h.sa, 450u)) ||
+                    (gb >= 450 && has_assembly_n_gap(seq_b, sub.back().eb, h.sb, 450u));
+                if (crosses_ngap || ga > 1100 || gb > 1100 || std::abs(ga - gb) > 56) {
                     emit_subchain(sub, top_sc);
                     sub.clear();
                 }

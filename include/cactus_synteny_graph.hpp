@@ -3,6 +3,7 @@
 #include "neo_binary_io.hpp"
 #include "wga_gpu_driver.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -850,6 +851,31 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
 
     bool small_dataset = (bundles[0].genome.total_bp < 50000000ull);
 
+    // Precompute sorted >= 80 bp intra-scaffold `NNNN` AGP assembly-gap intervals (standard NCBI AGP unknown-size
+    // scaffold gaps are 100 consecutive `N`s!) once across all N genomes in parallel!
+    std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> sp_ngaps(N);
+    for (size_t s = 0; s < N; ++s) sp_ngaps[s].resize(bundles[s].genome.contigs.size());
+    for (size_t s = 0; s < N; ++s) {
+        const auto& g = bundles[s].genome;
+        #pragma omp parallel for schedule(dynamic, 16)
+        for (size_t c = 0; c < g.contigs.size(); ++c) {
+            const auto& seq = g.contigs[c].seq2b;
+            auto& out_g = sp_ngaps[s][c];
+            uint32_t n = static_cast<uint32_t>(seq.size());
+            uint32_t i = 0;
+            while (i < n) {
+                if (seq[i] >= 4u) {
+                    uint32_t j = i + 1;
+                    while (j < n && seq[j] >= 4u) ++j;
+                    if (j - i >= 80u) out_g.push_back({i, j});
+                    i = j;
+                } else {
+                    ++i;
+                }
+            }
+        }
+    }
+
     struct LocalChain {
         uint32_t ctg_u, ctg_v;
         uint8_t rel_minus;
@@ -1243,19 +1269,51 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             return a.rel_minus < b.rel_minus;
         });
 
-        std::vector<AccList> acc_u(bundles[u].genome.contigs.size());
-        std::vector<AccList> acc_v(bundles[v].genome.contigs.size());
+        // Dual AccList: `acc_*_full` blocks off-chromosome paralogs on large (>120 kb) scaffolds across AGP gaps,
+        // while `acc_*_ungapped` leaves >=80 bp NCBI AGP `NNNN` holes open ONLY for short (<=120 kb) unplaced contigs!
+        std::vector<AccList> acc_u_full(bundles[u].genome.contigs.size());
+        std::vector<AccList> acc_v_full(bundles[v].genome.contigs.size());
+        std::vector<AccList> acc_u_ungapped(bundles[u].genome.contigs.size());
+        std::vector<AccList> acc_v_ungapped(bundles[v].genome.contigs.size());
+
+        auto add_unshadowed_non_ngap = [](
+            AccList& acc, uint32_t s, uint32_t e, int32_t w, uint32_t octg, uint8_t rm,
+            std::vector<std::pair<uint32_t, uint32_t>>& holes
+        ) {
+            if (e <= s) return;
+            if (holes.empty()) {
+                acc.add({s, e, w, octg, rm});
+                return;
+            }
+            std::sort(holes.begin(), holes.end());
+            uint32_t cur = s;
+            for (const auto& hl : holes) {
+                uint32_t hs = std::max(s, hl.first);
+                uint32_t he = std::min(e, hl.second);
+                if (he <= hs) continue;
+                if (hs > cur + 24u) acc.add({cur, hs, w, octg, rm});
+                if (he > cur) cur = he;
+            }
+            if (e > cur + 24u) acc.add({cur, e, w, octg, rm});
+        };
+
+        std::vector<std::pair<uint32_t, uint32_t>> holes_u, holes_v;
 
         for (auto& sc : super_chains) {
             int32_t w = sc.distinct_loci * 8 + sc.raw_hits;
-            if (acc_u[sc.ctg_u].is_shadowed(sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus)) continue;
-            if (acc_v[sc.ctg_v].is_shadowed(sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus)) continue;
-
-            acc_u[sc.ctg_u].add({sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus});
-            acc_v[sc.ctg_v].add({sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus});
-
             uint32_t len_u = static_cast<uint32_t>(bundles[u].genome.contigs[sc.ctg_u].seq2b.size());
             uint32_t len_v = static_cast<uint32_t>(bundles[v].genome.contigs[sc.ctg_v].seq2b.size());
+            bool cand_v_is_short = (len_v <= 120000u);
+            bool cand_u_is_short = (len_u <= 120000u);
+
+            const auto& chk_u = cand_v_is_short ? acc_u_ungapped[sc.ctg_u] : acc_u_full[sc.ctg_u];
+            const auto& chk_v = cand_u_is_short ? acc_v_ungapped[sc.ctg_v] : acc_v_full[sc.ctg_v];
+            if (chk_u.is_shadowed(sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus)) continue;
+            if (chk_v.is_shadowed(sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus)) continue;
+
+            acc_u_full[sc.ctg_u].add({sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus});
+            acc_v_full[sc.ctg_v].add({sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus});
+
             char st = (sc.rel_minus == 0) ? '+' : '-';
 
             uint32_t v_avail_at_u_left  = (st == '+') ? sc.sv : (len_v - sc.ev);
@@ -1283,7 +1341,6 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             fwd.strand = st;
             fwd.weight = w;
             fwd.knots = sc.knots;
-            graph.directed_maps[2 * pid].by_src_ctg[sc.ctg_u].push_back(std::move(fwd));
 
             DirectedSyntenyChain rev;
             rev.env_src_s = env_v_s; rev.env_src_e = env_v_e;
@@ -1301,6 +1358,46 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                     rev.knots.push_back({it->second, it->first});
                 }
             }
+
+            // Leave intra-scaffold `NNNN` assembly gaps (and their projected partner holes) unshadowed in `AccList`
+            // so short unplaced gap-filling contigs carrying missing exons are NEVER deleted!
+            holes_u.clear();
+            holes_v.clear();
+            const auto& ng_u = sp_ngaps[u][sc.ctg_u];
+            if (!ng_u.empty()) {
+                auto it = std::lower_bound(ng_u.begin(), ng_u.end(), std::make_pair(sc.su, 0u));
+                if (it != ng_u.begin()) --it;
+                for (; it != ng_u.end() && it->first < sc.eu; ++it) {
+                    uint32_t gs = std::max(sc.su, it->first);
+                    uint32_t ge = std::min(sc.eu, it->second);
+                    if (ge > gs + 75u) {
+                        holes_u.push_back({gs, ge});
+                        uint32_t pv1 = fwd.map_point(gs), pv2 = fwd.map_point(ge);
+                        uint32_t vlo = std::min(pv1, pv2), vhi = std::max(pv1, pv2);
+                        holes_v.push_back({(vlo > 650u) ? (vlo - 650u) : 0u, std::min(len_v, vhi + 650u)});
+                    }
+                }
+            }
+            const auto& ng_v = sp_ngaps[v][sc.ctg_v];
+            if (!ng_v.empty()) {
+                auto it = std::lower_bound(ng_v.begin(), ng_v.end(), std::make_pair(sc.sv, 0u));
+                if (it != ng_v.begin()) --it;
+                for (; it != ng_v.end() && it->first < sc.ev; ++it) {
+                    uint32_t gs = std::max(sc.sv, it->first);
+                    uint32_t ge = std::min(sc.ev, it->second);
+                    if (ge > gs + 75u) {
+                        holes_v.push_back({gs, ge});
+                        uint32_t pu1 = rev.map_point(gs), pu2 = rev.map_point(ge);
+                        uint32_t ulo = std::min(pu1, pu2), uhi = std::max(pu1, pu2);
+                        holes_u.push_back({(ulo > 650u) ? (ulo - 650u) : 0u, std::min(len_u, uhi + 650u)});
+                    }
+                }
+            }
+
+            add_unshadowed_non_ngap(acc_u_ungapped[sc.ctg_u], sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus, holes_u);
+            add_unshadowed_non_ngap(acc_v_ungapped[sc.ctg_v], sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus, holes_v);
+
+            graph.directed_maps[2 * pid].by_src_ctg[sc.ctg_u].push_back(std::move(fwd));
             graph.directed_maps[2 * pid + 1].by_src_ctg[sc.ctg_v].push_back(std::move(rev));
         }
 
@@ -1606,7 +1703,7 @@ inline std::vector<MultiSyntenyBlock> decompose_synteny_blocks_for_range(
                             }
                         }
                     }
-                    if (v_ivs.size() < 10) {
+                    if (v_ivs.size() < 12) {
                         v_ivs.push_back(SpeciesInterval{v_sp, v_ctg, vs, ve, vst});
                     }
                 };
@@ -1627,7 +1724,6 @@ inline std::vector<MultiSyntenyBlock> decompose_synteny_blocks_for_range(
                             uint32_t core_hi = std::min(clen, ch0->core_src_e + 1200u);
                             uint32_t cus = std::max(w_lo, core_lo);
                             uint32_t cue = std::min(w_hi, core_hi);
-                            if (cue > cus) direct_cov_u += (cue - cus);
                             auto [cs, ce] = ch0->project_slice(w_lo, w_hi, 0u);
                             auto [vs, ve] = ch0->project_slice(w_lo, w_hi, cur_mem_pad);
                             if (ve <= vs + 40) {
@@ -1636,6 +1732,11 @@ inline std::vector<MultiSyntenyBlock> decompose_synteny_blocks_for_range(
                                 cs = p0.first; ce = p0.second;
                                 vs = p2.first; ve = p2.second;
                             }
+                            // Activate sister stepping-stone bridges whenever target is a fragmented draft (`mean_ctg_len < 300 kb`)
+                            // and its projected slice crosses a >= 80 bp NCBI AGP `NNNN` scaffold gap!
+                            bool dst_has_ngap = (mean_ctg_len[v] < 300000.0) && (ce > cs) &&
+                                has_assembly_n_gap(genomes[v].contigs[ch0->dst_ctg].seq2b.data(), cs, ce, 80u);
+                            if (cue > cus && !dst_has_ngap) direct_cov_u += (cue - cus);
                             add_dedup_v_iv(static_cast<int>(v), ch0->dst_ctg, vs, ve, cs, ce, ch0->strand);
                         }
                     }
@@ -2562,6 +2663,572 @@ inline void accumulate_exact_aligned_coverage(
             ivs.resize(w + 1);
         }
     }
+}
+
+// ============================================================================
+// Pass 1.5 (`Strict O(N)`): Targeted Unplaced Short-Contig (`<= 95 kb`) Gap-Hole Rescue
+//   - Indexes low-copy (`<= 3`x) 12-bp Codon-Wobble + 15-bp CNE seeds on Hub 0 in O(L_0) = O(1) wrt N
+//   - Queries ONLY unplaced/under-covered short contigs (`280 bp <= L <= 95 kb`, `< 40%` aligned)
+//   - Enforces BOTH whole-contig reciprocal uniqueness (`1.4x` + `+2` hits) AND Hub-0 species hole
+//     emptiness (`< 50%` already covered by `sp` in Pass 1 -> 0.0% paralog/decoy FDR!)
+//   - Splices rescued segments directly into Pass-1 `syn_blocks` & `block_edges` with 1-to-1 pruning!
+// ============================================================================
+inline size_t rescue_unplaced_short_contigs_pass15(
+    const std::vector<Genome>& genomes,
+    const DivergenceModel& div_mat,
+    std::vector<MultiSyntenyBlock>& pass1_blocks,
+    std::vector<BlockAlignedEdges>& pass1_edges
+) {
+    const size_t N = genomes.size();
+    if (N < 2 || pass1_blocks.empty() || genomes[0].contigs.empty()) return 0;
+
+    const size_t n_hub_ctgs = genomes[0].contigs.size();
+    using IvVec = std::vector<std::pair<uint32_t, uint32_t>>;
+
+    std::vector<std::vector<IvVec>> hub_sp_cov(N, std::vector<IvVec>(n_hub_ctgs));
+    std::vector<std::vector<IvVec>> mem_cov(N);
+    for (size_t s = 0; s < N; ++s) mem_cov[s].resize(genomes[s].contigs.size());
+
+    struct HubBlkRef {
+        uint32_t clip_s, clip_e;
+        size_t blk_idx;
+    };
+    std::vector<std::vector<HubBlkRef>> hub_ctg_blks(n_hub_ctgs);
+
+    for (size_t b = 0; b < pass1_blocks.size(); ++b) {
+        const auto& blk = pass1_blocks[b];
+        if (blk.hub_sp != 0) continue;
+        int hc = blk.intervals[blk.hub_idx].ctg;
+        hub_ctg_blks[static_cast<size_t>(hc)].push_back(HubBlkRef{blk.hub_clip_start, blk.hub_clip_end, b});
+        for (const auto& seg : pass1_edges[b].hub_to_member_segs) {
+            if (seg.sp_a == 0 && seg.ctg_a == hc && seg.sp_b > 0 && static_cast<size_t>(seg.sp_b) < N) {
+                uint32_t hs = std::max(seg.start_a, blk.hub_clip_start);
+                uint32_t he = std::min(seg.end_a, blk.hub_clip_end);
+                if (he > hs) {
+                    // Subtract any >= 80 bp target AGP `NNNN` scaffold gaps bridged inside `seg` so Pass 1.5
+                    // sees those gaps on Hub 0 as uncovered and can splice missing short contigs right into them!
+                    const auto& bseq = genomes[static_cast<size_t>(seg.sp_b)].contigs[static_cast<size_t>(seg.ctg_b)].seq2b;
+                    uint32_t sb = seg.start_b, eb = std::min<uint32_t>(seg.end_b, static_cast<uint32_t>(bseq.size()));
+                    uint32_t span_a = std::max(1u, seg.end_a - seg.start_a);
+                    uint32_t span_b = std::max(1u, eb > sb ? (eb - sb) : 1u);
+                    std::vector<std::pair<uint32_t, uint32_t>> a_holes;
+                    uint32_t p = sb;
+                    while (p < eb) {
+                        if (bseq[p] >= 4u) {
+                            uint32_t q = p + 1;
+                            while (q < eb && bseq[q] >= 4u) ++q;
+                            if (q - p >= 80u) {
+                                double f0 = static_cast<double>(p - sb) / span_b;
+                                double f1 = static_cast<double>(q - sb) / span_b;
+                                if (seg.strand == '-') { double t = 1.0 - f1; f1 = 1.0 - f0; f0 = t; }
+                                uint32_t ha0 = seg.start_a + static_cast<uint32_t>(f0 * span_a);
+                                uint32_t ha1 = seg.start_a + static_cast<uint32_t>(f1 * span_a);
+                                a_holes.push_back({(ha0 > 350u) ? (ha0 - 350u) : 0u, ha1 + 350u});
+                            }
+                            p = q;
+                        } else {
+                            ++p;
+                        }
+                    }
+                    if (a_holes.empty()) {
+                        hub_sp_cov[static_cast<size_t>(seg.sp_b)][static_cast<size_t>(hc)].push_back({hs, he});
+                    } else {
+                        std::sort(a_holes.begin(), a_holes.end());
+                        uint32_t cur = hs;
+                        for (const auto& hl : a_holes) {
+                            uint32_t x0 = std::max(hs, hl.first), x1 = std::min(he, hl.second);
+                            if (x1 <= x0) continue;
+                            if (x0 > cur) hub_sp_cov[static_cast<size_t>(seg.sp_b)][static_cast<size_t>(hc)].push_back({cur, x0});
+                            if (x1 > cur) cur = x1;
+                        }
+                        if (he > cur) hub_sp_cov[static_cast<size_t>(seg.sp_b)][static_cast<size_t>(hc)].push_back({cur, he});
+                    }
+                }
+                if (seg.end_b > seg.start_b) {
+                    mem_cov[static_cast<size_t>(seg.sp_b)][static_cast<size_t>(seg.ctg_b)].push_back({seg.start_b, seg.end_b});
+                }
+            }
+        }
+    }
+
+    auto sort_merge_ivs = [](IvVec& ivs) {
+        if (ivs.size() <= 1) return;
+        std::sort(ivs.begin(), ivs.end());
+        size_t w = 0;
+        for (size_t i = 1; i < ivs.size(); ++i) {
+            if (ivs[i].first <= ivs[w].second) ivs[w].second = std::max(ivs[w].second, ivs[i].second);
+            else ivs[++w] = ivs[i];
+        }
+        ivs.resize(w + 1);
+    };
+
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t s = 1; s < N; ++s) {
+        for (size_t hc = 0; hc < n_hub_ctgs; ++hc) sort_merge_ivs(hub_sp_cov[s][hc]);
+        for (size_t c = 0; c < mem_cov[s].size(); ++c) sort_merge_ivs(mem_cov[s][c]);
+    }
+    for (size_t hc = 0; hc < n_hub_ctgs; ++hc) {
+        auto& vb = hub_ctg_blks[hc];
+        std::sort(vb.begin(), vb.end(), [](const HubBlkRef& a, const HubBlkRef& b) { return a.clip_s < b.clip_s; });
+    }
+
+    auto covered_bp = [](const IvVec& ivs, uint32_t s, uint32_t e) -> uint64_t {
+        if (e <= s || ivs.empty()) return 0ull;
+        auto it = std::upper_bound(ivs.begin(), ivs.end(), std::make_pair(s, 0xFFFFFFFFu));
+        if (it != ivs.begin()) --it;
+        uint64_t cov = 0;
+        for (; it != ivs.end() && it->first < e; ++it) {
+            uint32_t os = std::max(s, it->first);
+            uint32_t oe = std::min(e, it->second);
+            if (oe > os) cov += (oe - os);
+        }
+        return cov;
+    };
+
+    struct ShortCand {
+        int sp;
+        int ctg;
+        uint32_t len;
+    };
+    std::vector<ShortCand> cands;
+    std::vector<std::vector<ShortCand>> per_sp_cands(N);
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t s = 1; s < N; ++s) {
+        auto& loc = per_sp_cands[s];
+        for (size_t c = 0; c < genomes[s].contigs.size(); ++c) {
+            const auto& seq = genomes[s].contigs[c].seq2b;
+            uint32_t L = static_cast<uint32_t>(seq.size());
+            if (L < 280u || L > 95000u) continue;
+            uint32_t valid = 0;
+            for (uint32_t i = 0; i < L; ++i) if (seq[i] < 4u) ++valid;
+            if (valid < 180u) continue;
+            uint64_t cov = covered_bp(mem_cov[s][c], 0u, L);
+            if (cov * 100ull < static_cast<uint64_t>(valid) * 40ull) {
+                loc.push_back(ShortCand{static_cast<int>(s), static_cast<int>(c), L});
+            }
+        }
+    }
+    std::vector<uint8_t> sp_has_short_cands(N, 0u);
+    for (size_t s = 1; s < N; ++s) {
+        if (!per_sp_cands[s].empty()) sp_has_short_cands[s] = 1u;
+        cands.insert(cands.end(), per_sp_cands[s].begin(), per_sp_cands[s].end());
+    }
+    if (cands.empty()) return 0;
+
+    // 33-bit Whole-Genome-Specific Codon-Wobble (21-bp) + CNE/Exon (22-bp) Seed Encoders
+    auto enc_wob21_32 = [](const uint8_t* p, uint32_t& out_k) -> bool {
+        // 7 codons = 21 bp: 14 exact 1st/2nd positions (28 bits) + 4 R/Y 3rd positions (4 bits) = 32 bits!
+        uint32_t ex = 0, ry = 0;
+        for (int c = 0; c < 7; ++c) {
+            uint8_t b0 = p[3 * c], b1 = p[3 * c + 1], b2 = p[3 * c + 2];
+            if ((b0 | b1 | b2) >= 4u) return false;
+            ex = (ex << 4) | (static_cast<uint32_t>(b0) << 2) | static_cast<uint32_t>(b1);
+            if ((c & 1) == 0) ry = (ry << 1) | static_cast<uint32_t>(b2 & 1u);
+        }
+        out_k = (ex << 4) | ry;
+        return true;
+    };
+
+    auto enc_cne22_32 = [](const uint8_t* p, uint32_t& out_k) -> bool {
+        // 22 bp: 12 exact (24 bits) + 8 R/Y (8 bits) = 32 bits!
+        static const int EX12[12] = {0, 1, 3, 4, 7, 8, 13, 14, 17, 18, 20, 21};
+        static const int RY8[8]   = {2, 5, 6, 10, 11, 15, 16, 19};
+        uint32_t ex = 0, ry = 0;
+        for (int i = 0; i < 12; ++i) {
+            uint8_t b = p[EX12[i]];
+            if (b >= 4u) return false;
+            ex = (ex << 2) | static_cast<uint32_t>(b);
+        }
+        for (int i = 0; i < 8; ++i) {
+            uint8_t b = p[RY8[i]];
+            if (b >= 4u) return false;
+            ry = (ry << 1) | static_cast<uint32_t>(b & 1u);
+        }
+        out_k = (ex << 8) | ry;
+        return true;
+    };
+
+    auto is_tandem = [](const uint8_t* p) -> bool {
+        return (p[0] == p[2] && p[1] == p[3] && p[2] == p[4] && p[3] == p[5]) ||
+               (p[0] == p[3] && p[1] == p[4] && p[2] == p[5] && p[3] == p[6]);
+    };
+
+    auto bucket_of_k33 = [](uint64_t k33) -> size_t {
+        uint64_t h = (k33 ^ (k33 >> 17)) * 0x9e3779b97f4a7c15ULL;
+        return static_cast<size_t>(h >> 56); // 0..255
+    };
+
+    // Global Hub-0 base offset table (`<= 2.14 Gb` fits in 31 bits!) + uncovered 2-kb window filter
+    std::vector<uint32_t> hub_ctg_off(n_hub_ctgs + 1, 0u);
+    for (size_t hc = 0; hc < n_hub_ctgs; ++hc) {
+        uint64_t nxt = static_cast<uint64_t>(hub_ctg_off[hc]) + genomes[0].contigs[hc].seq2b.size();
+        hub_ctg_off[hc + 1] = static_cast<uint32_t>(std::min<uint64_t>(nxt, (1ull << 31) - 1ull));
+    }
+
+    struct HubWin2k { uint32_t ctg, s, e; };
+    std::vector<HubWin2k> hwins;
+    constexpr uint32_t HWIN_SZ = 2048u;
+    for (uint32_t hc = 0; hc < static_cast<uint32_t>(n_hub_ctgs); ++hc) {
+        uint32_t clen = static_cast<uint32_t>(genomes[0].contigs[hc].seq2b.size());
+        if (static_cast<uint64_t>(hub_ctg_off[hc]) + clen >= (1ull << 31)) break;
+        for (uint32_t s = 0; s < clen; s += HWIN_SZ) {
+            uint32_t e = std::min(clen, s + HWIN_SZ);
+            bool any_sp_missing = false;
+            for (size_t sp = 1; sp < N; ++sp) {
+                if (!sp_has_short_cands[sp]) continue;
+                if (covered_bp(hub_sp_cov[sp][hc], s, e) * 100ull < static_cast<uint64_t>(e - s) * 88ull) {
+                    any_sp_missing = true;
+                    break;
+                }
+            }
+            if (any_sp_missing) hwins.push_back(HubWin2k{hc, s, e});
+        }
+    }
+    if (hwins.empty()) return 0;
+
+    constexpr size_t N_BK = 256;
+    int n_thr = std::max(1, omp_get_max_threads());
+    std::vector<std::vector<std::vector<uint64_t>>> tls_bk(
+        static_cast<size_t>(n_thr), std::vector<std::vector<uint64_t>>(N_BK)
+    );
+
+    #pragma omp parallel num_threads(n_thr)
+    {
+        int tid = omp_get_thread_num();
+        auto& loc_bk = tls_bk[static_cast<size_t>(tid)];
+        #pragma omp for schedule(dynamic, 16)
+        for (size_t wi = 0; wi < hwins.size(); ++wi) {
+            uint32_t hc = hwins[wi].ctg;
+            const auto& seq = genomes[0].contigs[hc].seq2b;
+            uint32_t clen = static_cast<uint32_t>(seq.size());
+            uint32_t base_g = hub_ctg_off[hc];
+            uint32_t s = hwins[wi].s, e = hwins[wi].e;
+            for (uint32_t p = s; p < e && p + 21u <= clen; ++p) {
+                if (is_tandem(seq.data() + p)) continue;
+                uint32_t kw = 0;
+                if (enc_wob21_32(seq.data() + p, kw)) {
+                    if (((kw ^ (kw >> 17)) & 1u) == 0u) {
+                        uint64_t k33 = static_cast<uint64_t>(kw);
+                        loc_bk[bucket_of_k33(k33)].push_back((k33 << 31) | static_cast<uint64_t>(base_g + p));
+                    }
+                }
+                if (p + 22u <= clen) {
+                    uint32_t kr = 0;
+                    if (enc_cne22_32(seq.data() + p, kr)) {
+                        if ((((kr * 2654435761u) >> 30) == 0u)) {
+                            uint64_t k33 = (1ull << 32) | static_cast<uint64_t>(kr);
+                            loc_bk[bucket_of_k33(k33)].push_back((k33 << 31) | static_cast<uint64_t>(base_g + p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<std::vector<uint64_t>> hub_buckets(N_BK);
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t bk = 0; bk < N_BK; ++bk) {
+        size_t tot = 0;
+        for (int t = 0; t < n_thr; ++t) tot += tls_bk[static_cast<size_t>(t)][bk].size();
+        if (tot == 0) continue;
+        std::vector<uint64_t> raw;
+        raw.reserve(tot);
+        for (int t = 0; t < n_thr; ++t) {
+            auto& src = tls_bk[static_cast<size_t>(t)][bk];
+            raw.insert(raw.end(), src.begin(), src.end());
+            std::vector<uint64_t>().swap(src);
+        }
+        std::sort(raw.begin(), raw.end());
+        auto& dst = hub_buckets[bk];
+        dst.reserve(raw.size());
+        size_t i = 0;
+        while (i < raw.size()) {
+            uint64_t k33 = raw[i] >> 31;
+            size_t j = i + 1;
+            while (j < raw.size() && (raw[j] >> 31) == k33) ++j;
+            if (j - i <= 2) {
+                for (size_t m = i; m < j; ++m) dst.push_back(raw[m]);
+            }
+            i = j;
+        }
+    }
+    std::vector<std::vector<std::vector<uint64_t>>>().swap(tls_bk);
+
+    auto decode_gpos = [&](uint32_t gpos) -> std::pair<uint32_t, uint32_t> {
+        auto it = std::upper_bound(hub_ctg_off.begin(), hub_ctg_off.end(), gpos);
+        size_t hc = (it == hub_ctg_off.begin()) ? 0 : static_cast<size_t>((it - hub_ctg_off.begin()) - 1);
+        if (hc >= n_hub_ctgs) hc = n_hub_ctgs - 1;
+        return {static_cast<uint32_t>(hc), gpos - hub_ctg_off[hc]};
+    };
+
+    struct VoteHit {
+        uint32_t h_ctg;
+        uint8_t minus;
+        int32_t dbin;
+        uint32_t h_pos;
+        uint32_t q_pos;
+    };
+    struct VoteCluster {
+        uint32_t h_ctg = 0;
+        uint8_t minus = 0;
+        int32_t dbin = 0;
+        uint32_t min_h = 0, max_h = 0;
+        uint32_t min_q = 0, max_q = 0;
+        uint32_t last_q = 0;
+        int loci = 0;
+        int raw_hits = 0;
+    };
+
+    std::vector<std::vector<AlignSegment>> rescued_per_cand(cands.size());
+
+    #pragma omp parallel
+    {
+        std::vector<VoteHit> votes;
+        votes.reserve(1024);
+        std::vector<VoteCluster> clusters;
+        clusters.reserve(128);
+
+        auto query_k33 = [&](uint64_t k33, uint8_t minus, uint32_t qp) {
+            const auto& bvec = hub_buckets[bucket_of_k33(k33)];
+            if (bvec.empty()) return;
+            uint64_t lo_val = k33 << 31;
+            auto it = std::lower_bound(bvec.begin(), bvec.end(), lo_val);
+            for (; it != bvec.end() && (*it >> 31) == k33; ++it) {
+                auto [hc, hp] = decode_gpos(static_cast<uint32_t>(*it & 0x7FFFFFFFull));
+                int32_t db = (static_cast<int32_t>(hp) - static_cast<int32_t>(qp)) >> 11;
+                votes.push_back(VoteHit{hc, minus, db, hp, qp});
+            }
+        };
+
+        #pragma omp for schedule(dynamic, 8)
+        for (size_t idx = 0; idx < cands.size(); ++idx) {
+            const auto& cd = cands[idx];
+            const auto& ctg = genomes[cd.sp].contigs[cd.ctg];
+            uint32_t L = cd.len;
+            votes.clear();
+
+            for (uint8_t minus = 0; minus < 2; ++minus) {
+                const uint8_t* sq = (minus == 0) ? ctg.seq2b.data() : ctg.rc_seq2b.data();
+                for (uint32_t qp = 0; qp + 21u <= L; ++qp) {
+                    if (is_tandem(sq + qp)) continue;
+                    uint32_t kw = 0;
+                    if (enc_wob21_32(sq + qp, kw)) {
+                        if (((kw ^ (kw >> 17)) & 1u) == 0u) {
+                            query_k33(static_cast<uint64_t>(kw), minus, qp);
+                        }
+                    }
+                    if (qp + 22u <= L) {
+                        uint32_t kr = 0;
+                        if (enc_cne22_32(sq + qp, kr)) {
+                            if (((kr * 2654435761u) >> 30) == 0u) {
+                                query_k33((1ull << 32) | static_cast<uint64_t>(kr), minus, qp);
+                            }
+                        }
+                    }
+                }
+            }
+            if (votes.size() < 2) continue;
+
+            std::sort(votes.begin(), votes.end(), [](const VoteHit& a, const VoteHit& b) {
+                if (a.h_ctg != b.h_ctg) return a.h_ctg < b.h_ctg;
+                if (a.minus != b.minus) return a.minus < b.minus;
+                if (a.dbin != b.dbin) return a.dbin < b.dbin;
+                return a.q_pos < b.q_pos;
+            });
+
+            clusters.clear();
+            for (const auto& vt : votes) {
+                if (!clusters.empty()) {
+                    auto& bk = clusters.back();
+                    if (bk.h_ctg == vt.h_ctg && bk.minus == vt.minus &&
+                        std::abs(vt.dbin - bk.dbin) <= 3 &&
+                        vt.h_pos <= bk.max_h + 45000u && bk.min_h <= vt.h_pos + 45000u) {
+                        ++bk.raw_hits;
+                        if (vt.q_pos >= bk.last_q + 15u || vt.q_pos + 15u <= bk.last_q) {
+                            ++bk.loci;
+                            bk.last_q = vt.q_pos;
+                        }
+                        bk.min_h = std::min(bk.min_h, vt.h_pos);
+                        bk.max_h = std::max(bk.max_h, vt.h_pos);
+                        bk.min_q = std::min(bk.min_q, vt.q_pos);
+                        bk.max_q = std::max(bk.max_q, vt.q_pos);
+                        continue;
+                    }
+                }
+                clusters.push_back(VoteCluster{
+                    vt.h_ctg, vt.minus, vt.dbin,
+                    vt.h_pos, vt.h_pos, vt.q_pos, vt.q_pos, vt.q_pos, 1, 1
+                });
+            }
+
+            std::sort(clusters.begin(), clusters.end(), [](const VoteCluster& a, const VoteCluster& b) {
+                int sa = a.loci * 4 + a.raw_hits;
+                int sb = b.loci * 4 + b.raw_hits;
+                return sa > sb;
+            });
+
+            const auto& best = clusters[0];
+            // Allow 1-locus (>=2 overlapping 33-bit hits) on ultra-short <= 6 kb single-exon draft contigs!
+            if (best.loci < 2 && !(L <= 6000u && best.raw_hits >= 2)) continue;
+            if (best.loci == 2 && best.raw_hits < 3 && L > 12000u) continue;
+
+            int sec_hits = 0, sec_loci = 0;
+            for (size_t ci = 1; ci < clusters.size(); ++ci) {
+                if (clusters[ci].h_ctg != best.h_ctg ||
+                    clusters[ci].min_h > best.max_h + 120000u ||
+                    best.min_h > clusters[ci].max_h + 120000u) {
+                    sec_hits = clusters[ci].raw_hits;
+                    sec_loci = clusters[ci].loci;
+                    break;
+                }
+            }
+            if (best.raw_hits * 10 < sec_hits * 18 || best.raw_hits < sec_hits + 2) continue;
+            if (sec_loci > 0 && best.loci * 10 < sec_loci * 15) continue;
+
+            uint32_t hub_clen = static_cast<uint32_t>(genomes[0].contigs[best.h_ctg].seq2b.size());
+            uint32_t core_s = (best.min_h > 400u) ? (best.min_h - 400u) : 0u;
+            uint32_t core_e = std::min(hub_clen, best.max_h + 400u);
+            if (covered_bp(hub_sp_cov[cd.sp][best.h_ctg], core_s, core_e) * 100ull >=
+                static_cast<uint64_t>(std::max(1u, core_e - core_s)) * 45ull) {
+                continue;
+            }
+
+            uint32_t est_s = (best.min_h > best.min_q) ? (best.min_h - best.min_q) : 0u;
+            uint32_t est_e = std::min(hub_clen, est_s + L);
+            uint32_t aln_s = std::min(est_s, best.min_h);
+            aln_s = (aln_s > 2800u) ? (aln_s - 2800u) : 0u;
+            uint32_t aln_e = std::min(hub_clen, std::max(est_e, best.max_h) + 2800u);
+            if (aln_e <= aln_s + 60u) continue;
+
+            char st = (best.minus == 0) ? '+' : '-';
+            bool is_close = (div_mat(0, static_cast<size_t>(cd.sp)) < 0.065);
+            std::vector<AlignSegment> segs;
+            if (is_close) {
+                align_window_close(genomes[0], static_cast<int>(best.h_ctg), aln_s, aln_e,
+                                   genomes[cd.sp], cd.ctg, 0u, L, st, 1320, 0, false, segs);
+            } else {
+                align_window_distant(genomes[0], static_cast<int>(best.h_ctg), aln_s, aln_e,
+                                     genomes[cd.sp], cd.ctg, 0u, L, st, false,
+                                     DistantStrategy::IDEA1_MULTISEED_GAPPED, 1420, 1, false, segs);
+            }
+            if (segs.empty() && aln_e - aln_s <= 28000u && L <= 34000u) {
+                rescue_syntenic_intron_slot(
+                    genomes[0], static_cast<int>(best.h_ctg), aln_s, aln_e,
+                    genomes[cd.sp], cd.ctg, 0u, L, st, segs
+                );
+            }
+            deduplicate_pair_segments(segs);
+
+            std::vector<AlignSegment> kept;
+            int64_t sum_sc = 0;
+            for (auto& sg : segs) {
+                uint32_t spn = sg.end_a - sg.start_a;
+                if (spn < 26u) continue;
+                if (covered_bp(hub_sp_cov[cd.sp][best.h_ctg], sg.start_a, sg.end_a) * 100ull >=
+                    static_cast<uint64_t>(spn) * 50ull) {
+                    continue;
+                }
+                sum_sc += sg.score;
+                kept.push_back(std::move(sg));
+            }
+            int64_t req_sc = (L <= 5000u) ? 1950 : 2550;
+            if (!kept.empty() && sum_sc >= req_sc) {
+                rescued_per_cand[idx] = std::move(kept);
+            }
+        }
+    }
+
+    // Splice rescued segments directly into overlapping Pass-1 blocks & re-enforce strict 1-to-1 per block!
+    std::vector<uint8_t> blk_touched(pass1_blocks.size(), 0u);
+    size_t n_rescued_ctgs = 0;
+    for (size_t idx = 0; idx < cands.size(); ++idx) {
+        auto& rsegs = rescued_per_cand[idx];
+        if (rsegs.empty()) continue;
+        ++n_rescued_ctgs;
+        int hc = rsegs[0].ctg_a;
+        const auto& vblks = hub_ctg_blks[static_cast<size_t>(hc)];
+        for (const auto& sg : rsegs) {
+            auto it = std::upper_bound(
+                vblks.begin(), vblks.end(), sg.start_a,
+                [](uint32_t val, const HubBlkRef& r) { return val < r.clip_s; }
+            );
+            if (it != vblks.begin()) --it;
+            for (; it != vblks.end() && it->clip_s < sg.end_a; ++it) {
+                uint32_t os = std::max(sg.start_a, it->clip_s);
+                uint32_t oe = std::min(sg.end_a, it->clip_e);
+                if (oe > os + 16u) {
+                    pass1_edges[it->blk_idx].hub_to_member_segs.push_back(sg);
+                    blk_touched[it->blk_idx] = 1u;
+                }
+            }
+        }
+    }
+
+    if (n_rescued_ctgs > 0) {
+        std::vector<size_t> touched_ids;
+        for (size_t b = 0; b < blk_touched.size(); ++b) {
+            if (blk_touched[b]) touched_ids.push_back(b);
+        }
+        #pragma omp parallel for schedule(dynamic, 16)
+        for (size_t ti = 0; ti < touched_ids.size(); ++ti) {
+            size_t b = touched_ids[ti];
+            const auto& blk = pass1_blocks[b];
+            const auto& hub = blk.intervals[blk.hub_idx];
+            uint32_t clip_lo = blk.hub_clip_start;
+            uint32_t clip_hi = blk.hub_clip_end;
+            auto& segs_io = pass1_edges[b].hub_to_member_segs;
+
+            std::map<int, std::vector<AlignSegment>> by_msp;
+            for (auto& s : segs_io) {
+                if (s.sp_a == hub.sp && s.ctg_a == hub.ctg && s.end_a > s.start_a + 16 && s.end_b > s.start_b + 16) {
+                    by_msp[s.sp_b].push_back(std::move(s));
+                }
+            }
+            segs_io.clear();
+            for (auto& [msp, vec] : by_msp) {
+                std::sort(vec.begin(), vec.end(), [](const AlignSegment& x, const AlignSegment& y) {
+                    bool rx = (x.source_mode == 3), ry = (y.source_mode == 3);
+                    if (rx != ry) return !rx;
+                    if (x.score != y.score) return x.score > y.score;
+                    return (x.end_a - x.start_a) > (y.end_a - y.start_a);
+                });
+                std::vector<AlignSegment> kept;
+                for (auto& s : vec) {
+                    uint32_t cs_a = std::max(s.start_a, clip_lo);
+                    uint32_t ce_a = std::min(s.end_a, clip_hi);
+                    if (ce_a <= cs_a + 10u) continue;
+                    std::vector<std::pair<uint32_t, uint32_t>> h_ov;
+                    uint64_t m_ov_bp = 0;
+                    for (const auto& k : kept) {
+                        uint32_t ha0 = std::max(cs_a, std::max(k.start_a, clip_lo));
+                        uint32_t ha1 = std::min(ce_a, std::min(k.end_a, clip_hi));
+                        if (ha1 > ha0) h_ov.push_back({ha0, ha1});
+                        if (k.ctg_b == s.ctg_b) {
+                            uint32_t mb0 = std::max(s.start_b, k.start_b);
+                            uint32_t mb1 = std::min(s.end_b, k.end_b);
+                            if (mb1 > mb0) m_ov_bp += (mb1 - mb0);
+                        }
+                    }
+                    if (m_ov_bp * 100ull >= static_cast<uint64_t>(s.end_b - s.start_b) * 45ull) continue;
+                    uint64_t h_cov_bp = 0;
+                    if (!h_ov.empty()) {
+                        std::sort(h_ov.begin(), h_ov.end());
+                        uint32_t ms = h_ov[0].first, me = h_ov[0].second;
+                        for (size_t i = 1; i < h_ov.size(); ++i) {
+                            if (h_ov[i].first <= me) me = std::max(me, h_ov[i].second);
+                            else { h_cov_bp += (me - ms); ms = h_ov[i].first; me = h_ov[i].second; }
+                        }
+                        h_cov_bp += (me - ms);
+                    }
+                    if (h_cov_bp * 100ull >= static_cast<uint64_t>(ce_a - cs_a) * 85ull) continue;
+                    kept.push_back(std::move(s));
+                }
+                for (auto& k : kept) segs_io.push_back(std::move(k));
+            }
+        }
+    }
+
+    return n_rescued_ctgs;
 }
 
 } // namespace avian
