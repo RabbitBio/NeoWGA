@@ -521,15 +521,16 @@ struct SparseSyntenyGraph {
 };
 
 inline SparseSyntenyGraph build_sparse_synteny_graph(
-    const std::vector<PrecompiledGenomeBundle>& bundles,
-    const std::vector<AnchorPillar>& pillars,
-    const DivergenceModel& div_mat
+    std::vector<PrecompiledGenomeBundle>& bundles,
+    const DivergenceModel& div_mat,
+    size_t& out_n_pillars
 ) {
+    out_n_pillars = 0;
     const size_t N = bundles.size();
     SparseSyntenyGraph graph;
     graph.N = N;
     graph.neighbors.resize(N);
-    if (N < 2 || pillars.empty()) return graph;
+    if (N < 2) return graph;
 
     struct RawPairHit {
         uint32_t ctg_u;
@@ -608,7 +609,6 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
     }
 
     // Chiba-Nishizeki Bounded-Outdegree Orientation: orient every edge from smaller-degree endpoint to larger-degree endpoint!
-    // Guarantees out-degree <= R + 3 <= 27 for EVERY vertex (even hub 0 at N = 100,000!), making pillar scatter strictly O(m)!
     struct OrientedEdge {
         uint32_t dst_sp;
         uint32_t pid;
@@ -625,70 +625,312 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
         }
     }
 
+    // Ensure every bundle's anchor table is sorted by `key` ascending (true by construction in .avian2b)
+    size_t total_anc = 0;
+    for (size_t s = 0; s < N; ++s) total_anc += bundles[s].anchors.size();
+    if (total_anc == 0) return graph;
+
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t s = 0; s < N; ++s) {
+        auto& anc = bundles[s].anchors;
+        if (!std::is_sorted(anc.begin(), anc.end(), [](const PanAnchor& a, const PanAnchor& b) {
+                return a.key < b.key;
+            })) {
+            std::sort(anc.begin(), anc.end(), [](const PanAnchor& a, const PanAnchor& b) {
+                if (a.key != b.key) return a.key < b.key;
+                return a.ctg < b.ctg;
+            });
+        }
+    }
+
+    // Partition 64-bit anchor key space into <= 512 balanced disjoint key-ranges for zero-allocation N-way streaming merge!
+    std::vector<uint64_t> sample_keys;
+    sample_keys.reserve(8192);
+    size_t sample_step = std::max<size_t>(1, total_anc / 8192);
+    for (size_t s = 0; s < N; ++s) {
+        const auto& anc = bundles[s].anchors;
+        for (size_t idx = 0; idx < anc.size(); idx += sample_step) {
+            sample_keys.push_back(anc[idx].key);
+        }
+    }
+    std::sort(sample_keys.begin(), sample_keys.end());
+    sample_keys.erase(std::unique(sample_keys.begin(), sample_keys.end()), sample_keys.end());
+
+    constexpr size_t TARGET_KEY_BUCKETS = 512;
+    std::vector<uint64_t> splitters;
+    if (sample_keys.size() >= 2) {
+        size_t nb = std::min<size_t>(TARGET_KEY_BUCKETS, sample_keys.size());
+        splitters.reserve(nb - 1);
+        for (size_t bi = 1; bi < nb; ++bi) {
+            uint64_t sk = sample_keys[(bi * sample_keys.size()) / nb];
+            if (splitters.empty() || sk > splitters.back()) splitters.push_back(sk);
+        }
+    }
+    const size_t num_key_ranges = splitters.size() + 1;
+
     int n_threads = std::max(1, omp_get_max_threads());
     std::vector<std::vector<std::vector<RawPairHit>>> tls_hits(
         static_cast<size_t>(n_threads), std::vector<std::vector<RawPairHit>>(P)
     );
-    #pragma omp parallel
+    size_t total_pillars_acc = 0;
+
+    struct HeapNode {
+        uint64_t key;
+        uint32_t sp;
+        size_t cur;
+        size_t end_idx;
+    };
+
+    #pragma omp parallel reduction(+:total_pillars_acc)
     {
         int tid = omp_get_thread_num();
         auto& local_p = tls_hits[static_cast<size_t>(tid)];
         std::vector<std::pair<int, int>> sp_slice(N, {-1, 0});
         std::vector<int> present_sps;
         present_sps.reserve(64);
+        std::vector<SpeciesInterval> pil_mem;
+        pil_mem.reserve(128);
+        std::vector<HeapNode> heap;
+        heap.reserve(N);
 
-        #pragma omp for schedule(static, 4096)
-        for (size_t pi = 0; pi < pillars.size(); ++pi) {
-            const auto& pil = pillars[pi];
-            uint8_t gt = static_cast<uint8_t>((pil.key >> 62) & 3ull);
-            const auto& mem = pil.members;
-            present_sps.clear();
-            size_t idx = 0;
-            while (idx < mem.size()) {
-                int sp = mem[idx].sp;
-                size_t nxt = idx + 1;
-                while (nxt < mem.size() && mem[nxt].sp == sp) ++nxt;
-                sp_slice[static_cast<size_t>(sp)] = {static_cast<int>(idx), static_cast<int>(nxt)};
-                present_sps.push_back(sp);
-                idx = nxt;
+        auto heap_less = [](const HeapNode& a, const HeapNode& b) {
+            return (a.key != b.key) ? (a.key < b.key) : (a.sp < b.sp);
+        };
+        auto sift_down = [&](size_t idx) {
+            const size_t hsz = heap.size();
+            while (true) {
+                size_t l = (idx << 1) + 1;
+                if (l >= hsz) break;
+                size_t r = l + 1;
+                size_t sm = (r < hsz && heap_less(heap[r], heap[l])) ? r : l;
+                if (!heap_less(heap[sm], heap[idx])) break;
+                std::swap(heap[idx], heap[sm]);
+                idx = sm;
             }
+        };
 
-            // Strictly O(present_sps.size() * max_out_deg) = O(m) — ZERO O(m^2) loop!
-            for (int s_src : present_sps) {
-                auto [a0, a1] = sp_slice[static_cast<size_t>(s_src)];
-                for (const auto& ed : dir_adj[static_cast<size_t>(s_src)]) {
-                    auto [b0, b1] = sp_slice[ed.dst_sp];
-                    if (b0 < 0) continue;
-                    auto& out_vec = local_p[ed.pid];
-                    uint8_t u11 = (a1 - a0 == 1 && b1 - b0 == 1) ? 1u : 0u;
-                    for (int a = a0; a < a1; ++a) {
-                        for (int b = b0; b < b1; ++b) {
-                            uint8_t rm = (mem[a].strand != mem[b].strand) ? 1u : 0u;
-                            if (ed.swapped == 0) {
-                                out_vec.push_back(RawPairHit{
-                                    static_cast<uint32_t>(mem[a].ctg), mem[a].start,
-                                    static_cast<uint32_t>(mem[b].ctg), mem[b].start,
-                                    rm, gt, u11
-                                });
-                            } else {
-                                out_vec.push_back(RawPairHit{
-                                    static_cast<uint32_t>(mem[b].ctg), mem[b].start,
-                                    static_cast<uint32_t>(mem[a].ctg), mem[a].start,
-                                    rm, gt, u11
-                                });
+        #pragma omp for schedule(dynamic, 1)
+        for (size_t kr = 0; kr < num_key_ranges; ++kr) {
+            uint64_t k_lo = (kr == 0) ? 0ull : splitters[kr - 1];
+            bool has_hi = (kr < splitters.size());
+            uint64_t k_hi = has_hi ? splitters[kr] : UINT64_MAX;
+
+            heap.clear();
+            for (size_t s = 0; s < N; ++s) {
+                const auto& anc = bundles[s].anchors;
+                if (anc.empty()) continue;
+                size_t lo = (kr == 0)
+                    ? 0ull
+                    : static_cast<size_t>(std::lower_bound(
+                          anc.begin(), anc.end(), k_lo,
+                          [](const PanAnchor& a, uint64_t kv) { return a.key < kv; }
+                      ) - anc.begin());
+                size_t hi = has_hi
+                    ? static_cast<size_t>(std::lower_bound(
+                          anc.begin() + static_cast<std::ptrdiff_t>(lo), anc.end(), k_hi,
+                          [](const PanAnchor& a, uint64_t kv) { return a.key < kv; }
+                      ) - anc.begin())
+                    : anc.size();
+                if (lo < hi) {
+                    heap.push_back(HeapNode{anc[lo].key, static_cast<uint32_t>(s), lo, hi});
+                }
+            }
+            for (size_t idx = heap.size() / 2; idx > 0; --idx) sift_down(idx - 1);
+
+            while (!heap.empty()) {
+                uint64_t cur_key = heap[0].key;
+                // O(1) singleton skip: if neither child in the min-heap shares `cur_key`, distinct_sp == 1!
+                if (heap.size() == 1 || (heap[1].key != cur_key && (heap.size() < 3 || heap[2].key != cur_key))) {
+                    auto& top = heap[0];
+                    const auto& anc = bundles[top.sp].anchors;
+                    size_t ke = top.cur + 1;
+                    while (ke < top.end_idx && anc[ke].key == cur_key) ++ke;
+                    if (ke < top.end_idx) {
+                        top.cur = ke;
+                        top.key = anc[ke].key;
+                        sift_down(0);
+                    } else {
+                        heap[0] = heap.back();
+                        heap.pop_back();
+                        if (!heap.empty()) sift_down(0);
+                    }
+                    continue;
+                }
+
+                pil_mem.clear();
+                present_sps.clear();
+                size_t cnt = 0;
+                bool have_first = false;
+                uint8_t ref_rc = 0;
+                uint8_t gt = static_cast<uint8_t>((cur_key >> 62) & 3ull);
+                uint32_t span_len = (gt == 2u) ? 24u : ((gt == 1u) ? 22u : 21u);
+
+                while (!heap.empty() && heap[0].key == cur_key) {
+                    uint32_t s = heap[0].sp;
+                    const auto& anc = bundles[s].anchors;
+                    size_t k = heap[0].cur;
+                    size_t ke = k + 1;
+                    while (ke < heap[0].end_idx && anc[ke].key == cur_key) ++ke;
+                    if (!have_first) {
+                        ref_rc = anc[k].is_rc;
+                        have_first = true;
+                    }
+                    size_t mult = ke - k;
+                    cnt += mult;
+                    if (mult <= 2) {
+                        int beg = static_cast<int>(pil_mem.size());
+                        for (size_t m = k; m < ke; ++m) {
+                            char rel_st = (anc[m].is_rc == ref_rc) ? '+' : '-';
+                            pil_mem.push_back(SpeciesInterval{
+                                static_cast<int>(s),
+                                static_cast<int>(anc[m].ctg),
+                                anc[m].pos,
+                                anc[m].pos + span_len,
+                                rel_st
+                            });
+                        }
+                        sp_slice[s] = {beg, static_cast<int>(pil_mem.size())};
+                        present_sps.push_back(static_cast<int>(s));
+                    }
+
+                    if (ke < heap[0].end_idx) {
+                        heap[0].cur = ke;
+                        heap[0].key = anc[ke].key;
+                        sift_down(0);
+                    } else {
+                        heap[0] = heap.back();
+                        heap.pop_back();
+                        if (!heap.empty()) sift_down(0);
+                    }
+                }
+
+                if (cnt >= 2 && cnt <= N * 2 && present_sps.size() >= 2) {
+                    ++total_pillars_acc;
+                    for (int s_src : present_sps) {
+                        auto [a0, a1] = sp_slice[static_cast<size_t>(s_src)];
+                        for (const auto& ed : dir_adj[static_cast<size_t>(s_src)]) {
+                            auto [b0, b1] = sp_slice[ed.dst_sp];
+                            if (b0 < 0) continue;
+                            auto& out_vec = local_p[ed.pid];
+                            uint8_t u11 = (a1 - a0 == 1 && b1 - b0 == 1) ? 1u : 0u;
+                            for (int a = a0; a < a1; ++a) {
+                                for (int b = b0; b < b1; ++b) {
+                                    uint8_t rm = (pil_mem[a].strand != pil_mem[b].strand) ? 1u : 0u;
+                                    if (ed.swapped == 0) {
+                                        out_vec.push_back(RawPairHit{
+                                            static_cast<uint32_t>(pil_mem[a].ctg), pil_mem[a].start,
+                                            static_cast<uint32_t>(pil_mem[b].ctg), pil_mem[b].start,
+                                            rm, gt, u11
+                                        });
+                                    } else {
+                                        out_vec.push_back(RawPairHit{
+                                            static_cast<uint32_t>(pil_mem[b].ctg), pil_mem[b].start,
+                                            static_cast<uint32_t>(pil_mem[a].ctg), pil_mem[a].start,
+                                            rm, gt, u11
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            for (int s_src : present_sps) sp_slice[static_cast<size_t>(s_src)] = {-1, 0};
+                for (int s_src : present_sps) sp_slice[static_cast<size_t>(s_src)] = {-1, 0};
+            }
         }
+    }
+    out_n_pillars = total_pillars_acc;
+
+    // Immediately release all `.avian2b` anchor arrays (~36 GB on 10 birds!) before allocating pairwise hit buckets!
+    for (size_t s = 0; s < N; ++s) {
+        std::vector<PanAnchor>().swap(bundles[s].anchors);
     }
 
     bool small_dataset = (bundles[0].genome.total_bp < 50000000ull);
 
-    #pragma omp parallel for schedule(dynamic, 1)
+    struct LocalChain {
+        uint32_t ctg_u, ctg_v;
+        uint8_t rel_minus;
+        uint32_t su, eu;
+        uint32_t sv, ev;
+        uint32_t last_u, last_v, last_locus_u;
+        int raw_hits = 0;
+        int distinct_loci = 0;
+        bool has_clean_key = false; // 42-bit UCE or 38-bit CNEE
+        bool has_unique_1to1 = false; // reciprocally unique (1-in-u, 1-in-v) 36..42-bit anchor
+        std::vector<std::pair<uint32_t, uint32_t>> knots;
+    };
+
+    struct OppIv {
+        uint32_t ctg_u, ctg_v;
+        uint8_t rm;
+        uint32_t su, eu;
+    };
+
+    struct AcceptedIv { uint32_t s, e; int32_t w; uint32_t other_ctg; uint8_t rm; };
+    struct AccList {
+        std::vector<AcceptedIv> sorted;
+        std::vector<uint32_t> pref_max_e;
+        std::vector<AcceptedIv> pending;
+
+        void rebuild() {
+            if (pending.empty()) return;
+            sorted.insert(sorted.end(), pending.begin(), pending.end());
+            pending.clear();
+            std::sort(sorted.begin(), sorted.end(), [](const AcceptedIv& a, const AcceptedIv& b) {
+                return a.s < b.s;
+            });
+            pref_max_e.resize(sorted.size());
+            uint32_t mx = 0;
+            for (size_t i = 0; i < sorted.size(); ++i) {
+                if (sorted[i].e > mx) mx = sorted[i].e;
+                pref_max_e[i] = mx;
+            }
+        }
+
+        void add(const AcceptedIv& iv) {
+            pending.push_back(iv);
+            if (pending.size() >= 48) rebuild();
+        }
+
+        bool is_shadowed(uint32_t s, uint32_t e, int32_t w, uint32_t octg, uint8_t rm) const {
+            uint32_t span = std::max(1u, e - s);
+            uint64_t dom_ov = 0;
+            if (!sorted.empty()) {
+                size_t hi = static_cast<size_t>(std::lower_bound(
+                    sorted.begin(), sorted.end(), e,
+                    [](const AcceptedIv& iv, uint32_t val) { return iv.s < val; }
+                ) - sorted.begin());
+                while (hi > 0) {
+                    --hi;
+                    if (pref_max_e[hi] <= s) break;
+                    const auto& iv = sorted[hi];
+                    if (iv.e <= s) continue;
+                    if (iv.other_ctg == octg && iv.rm != rm) continue;
+                    if (iv.w * 10 < w * 16) continue;
+                    uint32_t os = std::max(s, iv.s);
+                    uint32_t oe = std::min(e, iv.e);
+                    if (oe > os) dom_ov += (oe - os);
+                }
+            }
+            for (const auto& iv : pending) {
+                if (iv.s >= e || iv.e <= s) continue;
+                if (iv.other_ctg == octg && iv.rm != rm) continue;
+                if (iv.w * 10 < w * 16) continue;
+                uint32_t os = std::max(s, iv.s);
+                uint32_t oe = std::min(e, iv.e);
+                if (oe > os) dom_ov += (oe - os);
+            }
+            return (dom_ov * 100ull >= static_cast<uint64_t>(span) * 50ull);
+        }
+    };
+
+    // Process each species pair sequentially at the outer level while utilizing ALL OpenMP threads
+    // across 512 `(ctg_u, ctg_v)` buckets inside EVERY pair (zero straggler tail on close pairs!).
+    constexpr size_t HIT_BUCKETS = 512;
+    std::vector<std::vector<size_t>> b_cnt(static_cast<size_t>(n_threads), std::vector<size_t>(HIT_BUCKETS, 0));
+    std::vector<std::vector<size_t>> b_off(static_cast<size_t>(n_threads), std::vector<size_t>(HIT_BUCKETS, 0));
+
     for (size_t pid = 0; pid < P; ++pid) {
         size_t u = pair_list[pid].first;
         size_t v = pair_list[pid].second;
@@ -698,290 +940,317 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
         for (int t = 0; t < n_threads; ++t) tot_h += tls_hits[static_cast<size_t>(t)][pid].size();
         if (tot_h == 0) continue;
 
-        std::vector<RawPairHit> hits;
-        hits.reserve(tot_h);
-        for (int t = 0; t < n_threads; ++t) {
-            auto& src = tls_hits[static_cast<size_t>(t)][pid];
-            hits.insert(hits.end(), src.begin(), src.end());
+        #pragma omp parallel num_threads(n_threads)
+        {
+            int tid = omp_get_thread_num();
+            auto& cnt = b_cnt[static_cast<size_t>(tid)];
+            std::fill(cnt.begin(), cnt.end(), 0);
+            for (const auto& h : tls_hits[static_cast<size_t>(tid)][pid]) {
+                size_t bk = ((static_cast<size_t>(h.ctg_u) * 2654435761ull) ^
+                             (static_cast<size_t>(h.ctg_v) * 2246822519ull)) & (HIT_BUCKETS - 1);
+                ++cnt[bk];
+            }
+        }
+
+        std::vector<std::vector<RawPairHit>> buckets(HIT_BUCKETS);
+        for (size_t bk = 0; bk < HIT_BUCKETS; ++bk) {
+            size_t sum_b = 0;
+            for (int t = 0; t < n_threads; ++t) {
+                b_off[static_cast<size_t>(t)][bk] = sum_b;
+                sum_b += b_cnt[static_cast<size_t>(t)][bk];
+            }
+            buckets[bk].resize(sum_b);
+        }
+
+        #pragma omp parallel num_threads(n_threads)
+        {
+            int tid = omp_get_thread_num();
+            auto& off = b_off[static_cast<size_t>(tid)];
+            auto& src = tls_hits[static_cast<size_t>(tid)][pid];
+            for (const auto& h : src) {
+                size_t bk = ((static_cast<size_t>(h.ctg_u) * 2654435761ull) ^
+                             (static_cast<size_t>(h.ctg_v) * 2246822519ull)) & (HIT_BUCKETS - 1);
+                buckets[bk][off[bk]++] = h;
+            }
             std::vector<RawPairHit>().swap(src);
         }
 
-        std::sort(hits.begin(), hits.end(), [](const RawPairHit& x, const RawPairHit& y) {
-            if (x.ctg_u != y.ctg_u) return x.ctg_u < y.ctg_u;
-            if (x.ctg_v != y.ctg_v) return x.ctg_v < y.ctg_v;
-            if (x.rel_minus != y.rel_minus) return x.rel_minus < y.rel_minus;
-            return x.pos_u < y.pos_u;
-        });
+        std::vector<std::vector<LocalChain>> bucket_super(HIT_BUCKETS);
 
-        std::unordered_map<uint64_t, int> chr_pair_hits;
-        chr_pair_hits.reserve(256);
-        for (const auto& h : hits) {
-            uint64_t ckey = (static_cast<uint64_t>(h.ctg_u) << 32) | h.ctg_v;
-            ++chr_pair_hits[ckey];
-        }
+        #pragma omp parallel for schedule(dynamic, 1)
+        for (size_t bk = 0; bk < HIT_BUCKETS; ++bk) {
+            auto& hits = buckets[bk];
+            if (hits.empty()) continue;
 
-        struct LocalChain {
-            uint32_t ctg_u, ctg_v;
-            uint8_t rel_minus;
-            uint32_t su, eu;
-            uint32_t sv, ev;
-            uint32_t last_u, last_v, last_locus_u;
-            int raw_hits = 0;
-            int distinct_loci = 0;
-            bool has_clean_key = false; // 42-bit UCE or 38-bit CNEE
-            bool has_unique_1to1 = false; // reciprocally unique (1-in-u, 1-in-v) 36..42-bit anchor
-            std::vector<std::pair<uint32_t, uint32_t>> knots;
-        };
+            std::sort(hits.begin(), hits.end(), [](const RawPairHit& x, const RawPairHit& y) {
+                if (x.ctg_u != y.ctg_u) return x.ctg_u < y.ctg_u;
+                if (x.ctg_v != y.ctg_v) return x.ctg_v < y.ctg_v;
+                if (x.rel_minus != y.rel_minus) return x.rel_minus < y.rel_minus;
+                if (x.pos_u != y.pos_u) return x.pos_u < y.pos_u;
+                return x.pos_v < y.pos_v;
+            });
 
-        std::vector<LocalChain> raw_chains;
-        size_t i = 0;
-        while (i < hits.size()) {
-            size_t j = i + 1;
-            while (j < hits.size() &&
-                   hits[j].ctg_u == hits[i].ctg_u &&
-                   hits[j].ctg_v == hits[i].ctg_v &&
-                   hits[j].rel_minus == hits[i].rel_minus) {
-                ++j;
-            }
-            uint32_t cu = hits[i].ctg_u;
-            uint32_t cv = hits[i].ctg_v;
-            uint8_t rm = hits[i].rel_minus;
-            bool confirmed_chr_pair = (chr_pair_hits[(static_cast<uint64_t>(cu) << 32) | cv] >= 28);
-
-            std::vector<LocalChain> open_chains;
-            auto flush_chain = [&](LocalChain& lc) {
-                uint32_t len_u = static_cast<uint32_t>(bundles[u].genome.contigs[lc.ctg_u].seq2b.size());
-                uint32_t len_v = static_cast<uint32_t>(bundles[v].genome.contigs[lc.ctg_v].seq2b.size());
-                uint32_t min_clen = std::min(len_u, len_v);
-                uint32_t span_u = lc.eu - lc.su;
-                uint32_t span_v = lc.ev - lc.sv;
-                int64_t span_diff = std::abs(static_cast<int64_t>(span_u) - static_cast<int64_t>(span_v));
-                int64_t max_sp = std::max<int64_t>(span_u, span_v);
-
-                bool keep = false;
-                if (small_dataset) {
-                    if (lc.distinct_loci >= 3 && span_u >= 80) {
-                        keep = true;
-                    } else if (lc.distinct_loci == 2 && span_u >= 40 &&
-                               span_diff <= std::max<int64_t>(4200, max_sp / 2) &&
-                               (lc.raw_hits >= 3 || confirmed_chr_pair || min_clen < 55000)) {
-                        keep = true;
-                    } else if (lc.distinct_loci == 1 && min_clen < 18000 && lc.raw_hits >= 2 && lc.has_clean_key) {
-                        keep = true;
-                    }
-                } else if (div >= 0.125) {
-                    // Inter-order: retain 2-exon long-intron chains & short gene-bearing draft contigs while blocking off-scaffold 1-hit paralogs!
-                    if (lc.distinct_loci >= 3 && span_u >= 60) {
-                        keep = true;
-                    } else if (lc.distinct_loci == 2 && span_u >= 32 && span_u <= 95000 &&
-                               span_diff <= std::max<int64_t>(8500, max_sp / 3) &&
-                               (min_clen < 250000 || lc.raw_hits >= 3 || confirmed_chr_pair)) {
-                        keep = true;
-                    } else if (min_clen < 65000 && lc.raw_hits >= 3 && span_diff <= 800 && (lc.has_clean_key || lc.raw_hits >= 4)) {
-                        keep = true;
-                    } else if (min_clen < 26000 && lc.has_unique_1to1 && (lc.raw_hits >= 2 || (min_clen < 14000 && lc.has_clean_key))) {
-                        keep = true;
-                    } else if (confirmed_chr_pair && lc.raw_hits >= 2 && span_diff <= 800 && (lc.has_clean_key || lc.has_unique_1to1)) {
-                        keep = true;
-                    }
-                } else {
-                    // Intra-order / close clade (<12.5% div)
-                    if (lc.distinct_loci >= 2 && (lc.distinct_loci >= 3 || span_diff <= 18000)) {
-                        keep = true;
-                    } else if (lc.distinct_loci == 1 && min_clen < 90000 && (lc.has_clean_key || lc.has_unique_1to1 || lc.raw_hits >= 2)) {
-                        keep = true;
-                    } else if (confirmed_chr_pair && lc.raw_hits >= 2 && span_diff <= 1200) {
-                        keep = true;
-                    }
+            std::vector<LocalChain> raw_chains;
+            size_t pair_beg = 0;
+            while (pair_beg < hits.size()) {
+                uint32_t cu = hits[pair_beg].ctg_u;
+                uint32_t cv = hits[pair_beg].ctg_v;
+                size_t pair_end = pair_beg + 1;
+                while (pair_end < hits.size() && hits[pair_end].ctg_u == cu && hits[pair_end].ctg_v == cv) {
+                    ++pair_end;
                 }
-                if (keep) raw_chains.push_back(std::move(lc));
-            };
+                bool confirmed_chr_pair = ((pair_end - pair_beg) >= 28);
 
-            for (size_t k = i; k < j; ++k) {
-                const auto& h = hits[k];
-                uint32_t hlen = (h.gtype == 2u) ? 24u : ((h.gtype == 1u) ? 22u : 21u);
-                int best_idx = -1;
-                int64_t best_pen = (1ll << 60);
+                size_t i = pair_beg;
+                while (i < pair_end) {
+                    uint8_t rm = hits[i].rel_minus;
+                    size_t j = i + 1;
+                    while (j < pair_end && hits[j].rel_minus == rm) ++j;
 
-                for (size_t oc = 0; oc < open_chains.size(); ++oc) {
-                    auto& c = open_chains[oc];
-                    int64_t du = static_cast<int64_t>(h.pos_u) - static_cast<int64_t>(c.last_u);
-                    if (du > 95000) continue;
-                    int64_t dv = (rm == 0)
-                        ? (static_cast<int64_t>(h.pos_v) - static_cast<int64_t>(c.last_v))
-                        : (static_cast<int64_t>(c.last_v) - static_cast<int64_t>(h.pos_v));
-                    if (du >= 0 && dv >= -32 && dv <= 95000) {
-                        int64_t diff = std::abs(du - dv);
-                        int64_t max_d = std::max<int64_t>(du, std::max<int64_t>(0, dv));
-                        if (diff <= std::max<int64_t>(18000, static_cast<int64_t>(max_d * 0.58))) {
-                            int64_t pen = diff + (max_d >> 3);
-                            if (pen < best_pen) {
-                                best_pen = pen;
-                                best_idx = static_cast<int>(oc);
+                    std::vector<LocalChain> open_chains;
+                    auto flush_chain = [&](LocalChain& lc) {
+                        uint32_t len_u = static_cast<uint32_t>(bundles[u].genome.contigs[lc.ctg_u].seq2b.size());
+                        uint32_t len_v = static_cast<uint32_t>(bundles[v].genome.contigs[lc.ctg_v].seq2b.size());
+                        uint32_t min_clen = std::min(len_u, len_v);
+                        uint32_t span_u = lc.eu - lc.su;
+                        uint32_t span_v = lc.ev - lc.sv;
+                        int64_t span_diff = std::abs(static_cast<int64_t>(span_u) - static_cast<int64_t>(span_v));
+                        int64_t max_sp = std::max<int64_t>(span_u, span_v);
+
+                        bool keep = false;
+                        if (small_dataset) {
+                            if (lc.distinct_loci >= 3 && span_u >= 80) {
+                                keep = true;
+                            } else if (lc.distinct_loci == 2 && span_u >= 40 &&
+                                       span_diff <= std::max<int64_t>(4200, max_sp / 2) &&
+                                       (lc.raw_hits >= 3 || confirmed_chr_pair || min_clen < 55000)) {
+                                keep = true;
+                            } else if (lc.distinct_loci == 1 && min_clen < 18000 && lc.raw_hits >= 2 && lc.has_clean_key) {
+                                keep = true;
+                            }
+                        } else if (div >= 0.125) {
+                            if (lc.distinct_loci >= 3 && span_u >= 60) {
+                                keep = true;
+                            } else if (lc.distinct_loci == 2 && span_u >= 32 && span_u <= 95000 &&
+                                       span_diff <= std::max<int64_t>(8500, max_sp / 3) &&
+                                       (min_clen < 250000 || lc.raw_hits >= 3 || confirmed_chr_pair)) {
+                                keep = true;
+                            } else if (min_clen < 65000 && lc.raw_hits >= 3 && span_diff <= 800 && (lc.has_clean_key || lc.raw_hits >= 4)) {
+                                keep = true;
+                            } else if (min_clen < 26000 && lc.has_unique_1to1 && (lc.raw_hits >= 2 || (min_clen < 14000 && lc.has_clean_key))) {
+                                keep = true;
+                            } else if (confirmed_chr_pair && lc.raw_hits >= 2 && span_diff <= 800 && (lc.has_clean_key || lc.has_unique_1to1)) {
+                                keep = true;
+                            }
+                        } else {
+                            if (lc.distinct_loci >= 2 && (lc.distinct_loci >= 3 || span_diff <= 18000)) {
+                                keep = true;
+                            } else if (lc.distinct_loci == 1 && min_clen < 90000 && (lc.has_clean_key || lc.has_unique_1to1 || lc.raw_hits >= 2)) {
+                                keep = true;
+                            } else if (confirmed_chr_pair && lc.raw_hits >= 2 && span_diff <= 1200) {
+                                keep = true;
                             }
                         }
-                    }
-                }
+                        if (keep) raw_chains.push_back(std::move(lc));
+                    };
 
-                // Retire old chains > 95 kb behind current `h.pos_u`
-                size_t w = 0;
-                for (size_t oc = 0; oc < open_chains.size(); ++oc) {
-                    if (static_cast<int>(oc) == best_idx) {
-                        if (w != oc) open_chains[w] = std::move(open_chains[oc]);
-                        best_idx = static_cast<int>(w);
-                        ++w;
-                    } else if (h.pos_u > open_chains[oc].last_u + 95000u) {
-                        flush_chain(open_chains[oc]);
-                    } else {
-                        if (w != oc) open_chains[w] = std::move(open_chains[oc]);
-                        ++w;
-                    }
-                }
-                open_chains.resize(w);
+                    for (size_t k = i; k < j; ++k) {
+                        const auto& h = hits[k];
+                        uint32_t hlen = (h.gtype == 2u) ? 24u : ((h.gtype == 1u) ? 22u : 21u);
+                        int best_idx = -1;
+                        int64_t best_pen = (1ll << 60);
 
-                if (best_idx >= 0) {
-                    auto& c = open_chains[static_cast<size_t>(best_idx)];
-                    ++c.raw_hits;
-                    if (h.gtype != 1u) c.has_clean_key = true;
-                    if (h.is_unique_1to1) c.has_unique_1to1 = true;
-                    if (h.pos_u >= c.last_locus_u + 32u) {
-                        ++c.distinct_loci;
-                        c.last_locus_u = h.pos_u;
-                    }
-                    if (h.pos_u - c.knots.back().first >= 1500u) {
-                        c.knots.push_back({h.pos_u, h.pos_v});
-                    }
-                    c.last_u = h.pos_u;
-                    c.last_v = h.pos_v;
-                    c.eu = std::max(c.eu, h.pos_u + hlen);
-                    c.sv = std::min(c.sv, h.pos_v);
-                    c.ev = std::max(c.ev, h.pos_v + hlen);
-                } else {
-                    LocalChain nc;
-                    nc.ctg_u = cu; nc.ctg_v = cv; nc.rel_minus = rm;
-                    nc.su = h.pos_u; nc.eu = h.pos_u + hlen;
-                    nc.sv = h.pos_v; nc.ev = h.pos_v + hlen;
-                    nc.last_u = h.pos_u; nc.last_v = h.pos_v; nc.last_locus_u = h.pos_u;
-                    nc.raw_hits = 1; nc.distinct_loci = 1;
-                    nc.has_clean_key = (h.gtype != 1u);
-                    nc.has_unique_1to1 = (h.is_unique_1to1 != 0);
-                    nc.knots.push_back({h.pos_u, h.pos_v});
-                    if (open_chains.size() >= 12) {
-                        // Evict weakest stale chain
-                        size_t weakest = 0;
-                        for (size_t oc = 1; oc < open_chains.size(); ++oc) {
-                            if (open_chains[oc].distinct_loci < open_chains[weakest].distinct_loci) weakest = oc;
+                        for (size_t oc = 0; oc < open_chains.size(); ++oc) {
+                            auto& c = open_chains[oc];
+                            int64_t du = static_cast<int64_t>(h.pos_u) - static_cast<int64_t>(c.last_u);
+                            if (du > 95000) continue;
+                            int64_t dv = (rm == 0)
+                                ? (static_cast<int64_t>(h.pos_v) - static_cast<int64_t>(c.last_v))
+                                : (static_cast<int64_t>(c.last_v) - static_cast<int64_t>(h.pos_v));
+                            if (du >= 0 && dv >= -32 && dv <= 95000) {
+                                int64_t diff = std::abs(du - dv);
+                                int64_t max_d = std::max<int64_t>(du, std::max<int64_t>(0, dv));
+                                if (diff <= std::max<int64_t>(18000, static_cast<int64_t>(max_d * 0.58))) {
+                                    int64_t pen = diff + (max_d >> 3);
+                                    if (pen < best_pen) {
+                                        best_pen = pen;
+                                        best_idx = static_cast<int>(oc);
+                                    }
+                                }
+                            }
                         }
-                        flush_chain(open_chains[weakest]);
-                        open_chains.erase(open_chains.begin() + static_cast<std::ptrdiff_t>(weakest));
+
+                        size_t w = 0;
+                        for (size_t oc = 0; oc < open_chains.size(); ++oc) {
+                            if (static_cast<int>(oc) == best_idx) {
+                                if (w != oc) open_chains[w] = std::move(open_chains[oc]);
+                                best_idx = static_cast<int>(w);
+                                ++w;
+                            } else if (h.pos_u > open_chains[oc].last_u + 95000u) {
+                                flush_chain(open_chains[oc]);
+                            } else {
+                                if (w != oc) open_chains[w] = std::move(open_chains[oc]);
+                                ++w;
+                            }
+                        }
+                        open_chains.resize(w);
+
+                        if (best_idx >= 0) {
+                            auto& c = open_chains[static_cast<size_t>(best_idx)];
+                            ++c.raw_hits;
+                            if (h.gtype != 1u) c.has_clean_key = true;
+                            if (h.is_unique_1to1) c.has_unique_1to1 = true;
+                            if (h.pos_u >= c.last_locus_u + 32u) {
+                                ++c.distinct_loci;
+                                c.last_locus_u = h.pos_u;
+                            }
+                            if (h.pos_u - c.knots.back().first >= 1500u) {
+                                c.knots.push_back({h.pos_u, h.pos_v});
+                            }
+                            c.last_u = h.pos_u;
+                            c.last_v = h.pos_v;
+                            c.eu = std::max(c.eu, h.pos_u + hlen);
+                            c.sv = std::min(c.sv, h.pos_v);
+                            c.ev = std::max(c.ev, h.pos_v + hlen);
+                        } else {
+                            LocalChain nc;
+                            nc.ctg_u = cu; nc.ctg_v = cv; nc.rel_minus = rm;
+                            nc.su = h.pos_u; nc.eu = h.pos_u + hlen;
+                            nc.sv = h.pos_v; nc.ev = h.pos_v + hlen;
+                            nc.last_u = h.pos_u; nc.last_v = h.pos_v; nc.last_locus_u = h.pos_u;
+                            nc.raw_hits = 1; nc.distinct_loci = 1;
+                            nc.has_clean_key = (h.gtype != 1u);
+                            nc.has_unique_1to1 = (h.is_unique_1to1 != 0);
+                            nc.knots.push_back({h.pos_u, h.pos_v});
+                            if (open_chains.size() >= 12) {
+                                size_t weakest = 0;
+                                for (size_t oc = 1; oc < open_chains.size(); ++oc) {
+                                    if (open_chains[oc].distinct_loci < open_chains[weakest].distinct_loci) weakest = oc;
+                                }
+                                flush_chain(open_chains[weakest]);
+                                open_chains.erase(open_chains.begin() + static_cast<std::ptrdiff_t>(weakest));
+                            }
+                            open_chains.push_back(std::move(nc));
+                        }
                     }
-                    open_chains.push_back(std::move(nc));
+                    for (auto& oc : open_chains) flush_chain(oc);
+                    i = j;
+                }
+                pair_beg = pair_end;
+            }
+            std::vector<RawPairHit>().swap(hits);
+            if (raw_chains.empty()) continue;
+
+            std::sort(raw_chains.begin(), raw_chains.end(), [](const LocalChain& a, const LocalChain& b) {
+                if (a.ctg_u != b.ctg_u) return a.ctg_u < b.ctg_u;
+                if (a.ctg_v != b.ctg_v) return a.ctg_v < b.ctg_v;
+                if (a.rel_minus != b.rel_minus) return a.rel_minus < b.rel_minus;
+                if (a.su != b.su) return a.su < b.su;
+                return a.sv < b.sv;
+            });
+
+            std::vector<OppIv> strong_opp;
+            strong_opp.reserve(raw_chains.size() / 4 + 4);
+            for (const auto& rc : raw_chains) {
+                if (rc.distinct_loci >= 3 && (rc.eu - rc.su) >= 1200u) {
+                    strong_opp.push_back(OppIv{rc.ctg_u, rc.ctg_v, rc.rel_minus, rc.su, rc.eu});
                 }
             }
-            for (auto& oc : open_chains) flush_chain(oc);
-            i = j;
-        }
 
-        if (raw_chains.empty()) continue;
-
-        // Merge consecutive colinear chains on the same `(ctg_u, ctg_v, rel_minus)` across <= 240 kb intronic/intergenic deserts!
-        std::sort(raw_chains.begin(), raw_chains.end(), [](const LocalChain& a, const LocalChain& b) {
-            if (a.ctg_u != b.ctg_u) return a.ctg_u < b.ctg_u;
-            if (a.ctg_v != b.ctg_v) return a.ctg_v < b.ctg_v;
-            if (a.rel_minus != b.rel_minus) return a.rel_minus < b.rel_minus;
-            return a.su < b.su;
-        });
-
-        // Collect strong intra-contig chains so `SuperChain` desert merging never bridges right across an opposite-strand inversion!
-        std::vector<const LocalChain*> strong_opp;
-        strong_opp.reserve(raw_chains.size());
-        for (const auto& rc : raw_chains) {
-            if (rc.distinct_loci >= 3 && (rc.eu - rc.su) >= 1200u) strong_opp.push_back(&rc);
-        }
-
-        std::vector<LocalChain> super_chains;
-        super_chains.reserve(raw_chains.size());
-        for (auto& rc : raw_chains) {
-            // Ensure final knot of `rc` is included
-            uint32_t end_v_pt = (rc.rel_minus == 0) ? rc.ev : rc.sv;
-            if (rc.knots.back().first + 64u < rc.eu) {
-                rc.knots.push_back({rc.eu, end_v_pt});
-            }
-            if (!super_chains.empty()) {
-                auto& prev = super_chains.back();
-                if (prev.ctg_u == rc.ctg_u && prev.ctg_v == rc.ctg_v && prev.rel_minus == rc.rel_minus) {
-                    int64_t gu = static_cast<int64_t>(rc.su) - static_cast<int64_t>(prev.eu);
-                    int64_t gv = (rc.rel_minus == 0)
-                        ? (static_cast<int64_t>(rc.sv) - static_cast<int64_t>(prev.ev))
-                        : (static_cast<int64_t>(prev.sv) - static_cast<int64_t>(rc.ev));
-                    int64_t max_g = std::max<int64_t>(0, std::max(gu, gv));
-                    bool crosses_inversion = false;
-                    if (gu > 1200) {
-                        for (const LocalChain* opp : strong_opp) {
-                            if (opp->ctg_u == prev.ctg_u && opp->ctg_v == prev.ctg_v && opp->rel_minus != prev.rel_minus) {
-                                uint32_t ou_s = std::max(prev.eu, opp->su);
-                                uint32_t ou_e = std::min(rc.su, opp->eu);
+            auto& sc_out = bucket_super[bk];
+            sc_out.reserve(raw_chains.size());
+            for (auto& rc : raw_chains) {
+                uint32_t end_v_pt = (rc.rel_minus == 0) ? rc.ev : rc.sv;
+                if (rc.knots.back().first + 64u < rc.eu) {
+                    rc.knots.push_back({rc.eu, end_v_pt});
+                }
+                if (!sc_out.empty()) {
+                    auto& prev = sc_out.back();
+                    if (prev.ctg_u == rc.ctg_u && prev.ctg_v == rc.ctg_v && prev.rel_minus == rc.rel_minus) {
+                        int64_t gu = static_cast<int64_t>(rc.su) - static_cast<int64_t>(prev.eu);
+                        int64_t gv = (rc.rel_minus == 0)
+                            ? (static_cast<int64_t>(rc.sv) - static_cast<int64_t>(prev.ev))
+                            : (static_cast<int64_t>(prev.sv) - static_cast<int64_t>(rc.ev));
+                        int64_t max_g = std::max<int64_t>(0, std::max(gu, gv));
+                        bool crosses_inversion = false;
+                        if (gu > 1200 && !strong_opp.empty()) {
+                            uint8_t opp_rm = static_cast<uint8_t>(1u - prev.rel_minus);
+                            OppIv key_lo{prev.ctg_u, prev.ctg_v, opp_rm, 0u, 0u};
+                            auto it = std::lower_bound(
+                                strong_opp.begin(), strong_opp.end(), key_lo,
+                                [](const OppIv& x, const OppIv& y) {
+                                    if (x.ctg_u != y.ctg_u) return x.ctg_u < y.ctg_u;
+                                    if (x.ctg_v != y.ctg_v) return x.ctg_v < y.ctg_v;
+                                    return x.rm < y.rm;
+                                }
+                            );
+                            for (; it != strong_opp.end() && it->ctg_u == prev.ctg_u &&
+                                   it->ctg_v == prev.ctg_v && it->rm == opp_rm; ++it) {
+                                if (it->su >= rc.su) break;
+                                uint32_t ou_s = std::max(prev.eu, it->su);
+                                uint32_t ou_e = std::min(rc.su, it->eu);
                                 if (ou_e > ou_s + 1000u) { crosses_inversion = true; break; }
                             }
                         }
-                    }
-                    if (!crosses_inversion &&
-                        gu >= -4000 && gu <= 240000 && gv >= -4000 && gv <= 240000 &&
-                        std::abs(gu - gv) <= std::max<int64_t>(42000, static_cast<int64_t>(max_g * 0.45))) {
-                        prev.eu = std::max(prev.eu, rc.eu);
-                        prev.sv = std::min(prev.sv, rc.sv);
-                        prev.ev = std::max(prev.ev, rc.ev);
-                        prev.raw_hits += rc.raw_hits;
-                        prev.distinct_loci += rc.distinct_loci;
-                        for (const auto& kn : rc.knots) {
-                            if (kn.first > prev.knots.back().first) {
-                                bool mono = (rc.rel_minus == 0)
-                                    ? (kn.second >= prev.knots.back().second)
-                                    : (kn.second <= prev.knots.back().second);
-                                if (mono) prev.knots.push_back(kn);
+                        if (!crosses_inversion &&
+                            gu >= -4000 && gu <= 240000 && gv >= -4000 && gv <= 240000 &&
+                            std::abs(gu - gv) <= std::max<int64_t>(42000, static_cast<int64_t>(max_g * 0.45))) {
+                            prev.eu = std::max(prev.eu, rc.eu);
+                            prev.sv = std::min(prev.sv, rc.sv);
+                            prev.ev = std::max(prev.ev, rc.ev);
+                            prev.raw_hits += rc.raw_hits;
+                            prev.distinct_loci += rc.distinct_loci;
+                            for (const auto& kn : rc.knots) {
+                                if (kn.first > prev.knots.back().first) {
+                                    bool mono = (rc.rel_minus == 0)
+                                        ? (kn.second >= prev.knots.back().second)
+                                        : (kn.second <= prev.knots.back().second);
+                                    if (mono) prev.knots.push_back(kn);
+                                }
                             }
+                            continue;
                         }
-                        continue;
                     }
                 }
+                sc_out.push_back(std::move(rc));
             }
-            super_chains.push_back(std::move(rc));
         }
 
-        // Reciprocal 1-to-1 Orthology Filter (`Best-on-U` AND `Best-on-V`):
-        // Eliminates segmental duplication shadows, processed pseudogenes, and multi-mapped short contigs!
+        size_t total_sc = 0;
+        for (const auto& v_sc : bucket_super) total_sc += v_sc.size();
+        if (total_sc == 0) continue;
+
+        std::vector<LocalChain> super_chains;
+        super_chains.reserve(total_sc);
+        for (auto& v_sc : bucket_super) {
+            for (auto& sc : v_sc) super_chains.push_back(std::move(sc));
+            std::vector<LocalChain>().swap(v_sc);
+        }
+
+        // Deterministic Reciprocal 1-to-1 Orthology Filter (`Best-on-U` AND `Best-on-V`) with O(log M) AccList!
         std::sort(super_chains.begin(), super_chains.end(), [](const LocalChain& a, const LocalChain& b) {
             int64_t sa = static_cast<int64_t>(a.distinct_loci) * 8 + a.raw_hits;
             int64_t sb = static_cast<int64_t>(b.distinct_loci) * 8 + b.raw_hits;
             if (sa != sb) return sa > sb;
-            return (a.eu - a.su) > (b.eu - b.su);
+            uint32_t spa = a.eu - a.su, spb = b.eu - b.su;
+            if (spa != spb) return spa > spb;
+            if (a.ctg_u != b.ctg_u) return a.ctg_u < b.ctg_u;
+            if (a.ctg_v != b.ctg_v) return a.ctg_v < b.ctg_v;
+            if (a.su != b.su) return a.su < b.su;
+            if (a.sv != b.sv) return a.sv < b.sv;
+            return a.rel_minus < b.rel_minus;
         });
 
-        struct AcceptedIv { uint32_t s, e; int32_t w; uint32_t other_ctg; uint8_t rm; };
-        std::vector<std::vector<AcceptedIv>> acc_u(bundles[u].genome.contigs.size());
-        std::vector<std::vector<AcceptedIv>> acc_v(bundles[v].genome.contigs.size());
-
-        auto is_shadowed = [](const std::vector<AcceptedIv>& list, uint32_t s, uint32_t e, int32_t w, uint32_t octg, uint8_t rm) -> bool {
-            uint32_t span = std::max(1u, e - s);
-            uint64_t dom_ov = 0;
-            for (const auto& iv : list) {
-                // Never let a desert-bridged forward chain shadow an intra-chromosomal inversion on the same orthologous contig pair!
-                if (iv.other_ctg == octg && iv.rm != rm) continue;
-                if (iv.w * 10 < w * 16) continue;
-                uint32_t os = std::max(s, iv.s);
-                uint32_t oe = std::min(e, iv.e);
-                if (oe > os) dom_ov += (oe - os);
-            }
-            return (dom_ov * 100ull >= static_cast<uint64_t>(span) * 50ull);
-        };
+        std::vector<AccList> acc_u(bundles[u].genome.contigs.size());
+        std::vector<AccList> acc_v(bundles[v].genome.contigs.size());
 
         for (auto& sc : super_chains) {
             int32_t w = sc.distinct_loci * 8 + sc.raw_hits;
-            if (is_shadowed(acc_u[sc.ctg_u], sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus)) continue;
-            if (is_shadowed(acc_v[sc.ctg_v], sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus)) continue;
+            if (acc_u[sc.ctg_u].is_shadowed(sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus)) continue;
+            if (acc_v[sc.ctg_v].is_shadowed(sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus)) continue;
 
-            acc_u[sc.ctg_u].push_back({sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus});
-            acc_v[sc.ctg_v].push_back({sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus});
+            acc_u[sc.ctg_u].add({sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus});
+            acc_v[sc.ctg_v].add({sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus});
 
             uint32_t len_u = static_cast<uint32_t>(bundles[u].genome.contigs[sc.ctg_u].seq2b.size());
             uint32_t len_v = static_cast<uint32_t>(bundles[v].genome.contigs[sc.ctg_v].seq2b.size());
@@ -1003,7 +1272,6 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             uint32_t env_v_s = sc.sv - ext_v_lo;
             uint32_t env_v_e = sc.ev + ext_v_hi;
 
-            // 1. Forward chain `u -> v`
             DirectedSyntenyChain fwd;
             fwd.env_src_s = env_u_s; fwd.env_src_e = env_u_e;
             fwd.core_src_s = sc.su;  fwd.core_src_e = sc.eu;
@@ -1015,7 +1283,6 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             fwd.knots = sc.knots;
             graph.directed_maps[2 * pid].by_src_ctg[sc.ctg_u].push_back(std::move(fwd));
 
-            // 2. Reverse chain `v -> u` (invert knots so sorted by `pos_v` ascending!)
             DirectedSyntenyChain rev;
             rev.env_src_s = env_v_s; rev.env_src_e = env_v_e;
             rev.core_src_s = sc.sv;  rev.core_src_e = sc.ev;
@@ -1035,17 +1302,17 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             graph.directed_maps[2 * pid + 1].by_src_ctg[sc.ctg_v].push_back(std::move(rev));
         }
 
-        // Sort lookup arrays by `env_src_s` and build nested prefix_max_end index
         for (size_t s_side = 0; s_side < 2; ++s_side) {
             auto& dmap = graph.directed_maps[2 * pid + s_side];
-            for (auto& vec : dmap.by_src_ctg) {
+            #pragma omp parallel for schedule(dynamic, 16)
+            for (size_t c = 0; c < dmap.by_src_ctg.size(); ++c) {
+                auto& vec = dmap.by_src_ctg[c];
                 if (vec.empty()) continue;
                 std::sort(vec.begin(), vec.end(), [](const DirectedSyntenyChain& x, const DirectedSyntenyChain& y) {
                     if (x.env_src_s != y.env_src_s) return x.env_src_s < y.env_src_s;
                     return x.weight > y.weight;
                 });
                 for (size_t k = 1; k < vec.size(); ++k) {
-                    // Only midpoint-clip envelopes when both chains map to the SAME target contig (preserving asymmetric draft contig overhangs!)
                     if (vec[k].dst_ctg == vec[k - 1].dst_ctg &&
                         vec[k].strand == vec[k - 1].strand &&
                         vec[k].env_src_s < vec[k - 1].env_src_e &&

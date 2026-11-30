@@ -328,19 +328,17 @@ static int cmd_run(int argc, char** argv) {
     // Stage 1 + Stage 2: Two-Pass Exact-Coverage O(N) Sparse Synteny & Homology Cascade
     auto t_s1_0 = std::chrono::steady_clock::now();
     auto div_mat = avian::build_divergence_model(bundles, legacy_on2);
-    auto pillars = avian::build_pan_avian_anchor_pillars(bundles);
-    const size_t n_pillars = pillars.size();
-    auto maps = avian::build_sparse_synteny_graph(bundles, pillars, div_mat);
+    size_t n_pillars = 0;
+    auto maps = avian::build_sparse_synteny_graph(bundles, div_mat, n_pillars);
     const size_t n_sparse_edges = maps.num_undirected_edges;
     const size_t n_medoids = div_mat.medoids.size();
 
-    // Move genomes into contiguous vector for Stage 1b, 2 & 3 (freeing anchor vectors & pillars to save RAM!)
+    // Move genomes into contiguous vector for Stage 1b, 2 & 3 (anchor vectors already freed in Stage 1a!)
     std::vector<avian::Genome> genomes(N);
     for (size_t i = 0; i < N; ++i) {
         genomes[i] = std::move(bundles[i].genome);
         std::vector<avian::PanAnchor>().swap(bundles[i].anchors);
     }
-    std::vector<avian::AnchorPillar>().swap(pillars);
 
     std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> exact_cov(N);
     for (size_t i = 0; i < N; ++i) exact_cov[i].resize(genomes[i].contigs.size());
