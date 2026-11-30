@@ -241,7 +241,7 @@ __global__ void gpu_batch_align_boxes_kernel(
     const int32_t min_hsp = is_close ? 950 : (is_rescue ? 1850 : 1120);
     const int32_t xdrop = is_close ? 360 : 680;
 
-    const uint32_t b_tile = (is_close || is_rescue) ? 3840u : 2112u;
+    const uint32_t b_tile = (is_close || is_rescue) ? 3200u : 1536u;
     constexpr uint32_t B_OVERLAP = 64u;
     const uint32_t b_stride = b_tile - B_OVERLAP;
 
@@ -250,11 +250,22 @@ __global__ void gpu_batch_align_boxes_kernel(
         uint32_t sig20 = (full_key ^ (full_key >> 11)) & 0xFFFFFu;
         if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
         uint32_t packed = (sig20 << 12) | (off_in_tile & 0xFFFu);
+        uint32_t poison = (sig20 << 12) | 0xFFFu;
         uint32_t base = set_idx << 3;
+        int same_cnt = 0;
+        int first_w = -1;
         #pragma unroll
         for (int w = 0; w < 8; ++w) {
             uint32_t prev = atomicCAS(&s_table[base + w], 0xFFFFFFFFu, packed);
             if (prev == 0xFFFFFFFFu) break;
+            if ((prev >> 12) == sig20) {
+                if ((prev & 0xFFFu) == 0xFFFu) break;
+                if (first_w < 0) first_w = w;
+                if (++same_cnt >= 4) {
+                    atomicExch(&s_table[base + first_w], poison);
+                    break;
+                }
+            }
         }
     };
 
@@ -329,6 +340,7 @@ __global__ void gpu_batch_align_boxes_kernel(
                         if ((entry >> 12) != sig20) continue;
 
                         uint32_t off_b_tile = entry & 0xFFFu;
+                        if (off_b_tile == 0xFFFu) break; // high-copy repeat poisoned in this tile!
                         uint32_t pb = b_start + off_b_tile;
                         uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
                         uint32_t dslot = raw_qd % 2042u + 2u;

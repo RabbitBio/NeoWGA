@@ -227,11 +227,14 @@ inline void gapped_extend_one_dir(
     const int32_t m_sc = high_gc ? 82 : 91;
     const int32_t go = 290, ge = 24;
 
-    static thread_local std::vector<int32_t> H_prev, H_cur, E_vec;
-    H_prev.assign(lim_b + 1, NEG_INF);
-    H_cur.assign(lim_b + 1, NEG_INF);
-    E_vec.assign(lim_b + 1, NEG_INF);
-
+    int32_t H_prev_buf[224], H_cur_buf[224], E_vec[224];
+    int32_t* H_prev = H_prev_buf;
+    int32_t* H_cur  = H_cur_buf;
+    uint32_t init_hi = std::min<uint32_t>(lim_b, BW + 1);
+    for (uint32_t j = 0; j <= init_hi; ++j) {
+        H_prev[j] = NEG_INF;
+        E_vec[j]  = NEG_INF;
+    }
     H_prev[0] = 0;
     for (uint32_t j = 1; j <= std::min<uint32_t>(lim_b, BW); ++j) {
         if (b[(dir > 0) ? (j - 1) : 0] >= 4 && dir > 0) break;
@@ -240,6 +243,7 @@ inline void gapped_extend_one_dir(
 
     int32_t best_sc = 0;
     uint32_t best_i = 0, best_j = 0;
+    int prev_hi = static_cast<int>(std::min<uint32_t>(lim_b, BW));
 
     for (uint32_t i = 1; i <= lim_a; ++i) {
         uint8_t ba = (dir > 0) ? a[i - 1] : *(a - static_cast<ptrdiff_t>(i));
@@ -247,6 +251,10 @@ inline void gapped_extend_one_dir(
 
         int c_lo = std::max<int>(0, static_cast<int>(i) - BW);
         int c_hi = std::min<int>(static_cast<int>(lim_b), static_cast<int>(i) + BW);
+        for (int c = prev_hi + 1; c <= std::min<int>(lim_b, c_hi + 1); ++c) {
+            H_prev[c] = NEG_INF;
+            E_vec[c]  = NEG_INF;
+        }
         for (int c = std::max(0, c_lo - 1); c <= std::min<int>(lim_b, c_hi + 1); ++c) H_cur[c] = NEG_INF;
         if (c_lo == 0) H_cur[0] = -(go + static_cast<int32_t>(i) * ge);
 
@@ -268,6 +276,7 @@ inline void gapped_extend_one_dir(
                 best_j = static_cast<uint32_t>(j);
             }
         }
+        prev_hi = c_hi;
         std::swap(H_prev, H_cur);
         if (best_sc - row_max > 820) break; // Gapped X-drop termination
     }
@@ -822,6 +831,15 @@ inline void chain_hsps_to_segments(
             }
             u.push_back(h);
         }
+        if (u.size() > 320u) {
+            std::nth_element(u.begin(), u.begin() + 320, u.end(), [](const RawHSP& a, const RawHSP& b) {
+                return a.score > b.score;
+            });
+            u.resize(320u);
+            std::sort(u.begin(), u.end(), [](const RawHSP& x, const RawHSP& y) {
+                return (x.sa != y.sa) ? (x.sa < y.sa) : (x.sb < y.sb);
+            });
+        }
         list = std::move(u);
     };
 
@@ -912,8 +930,9 @@ inline void chain_hsps_to_segments(
     // BAR Gap-Stitcher: Seedless Banded Local SW across leading, internal, and trailing micro-gaps <= 4,400 bp!
     if (run_recursive_gap_sw && !check_n_barrier && !chains.empty()) {
         std::vector<RawHSP> rescued_micro_hsps;
-        size_t max_ch = std::min<size_t>(chains.size(), 16);
+        size_t max_ch = std::min<size_t>(chains.size(), 4);
         for (size_t ci = 0; ci < max_ch; ++ci) {
+            if (ci > 0 && chain_scores[ci] * 3 < chain_scores[0]) continue;
             const auto& backbone = chains[ci];
             if (ci == 0 && backbone.front().sa >= 28 && backbone.front().sb >= 28 &&
                 backbone.front().sa <= 3400 && backbone.front().sb <= 3400) {
