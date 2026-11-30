@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <omp.h>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -1826,7 +1828,8 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
     const DivergenceModel& div_mat,
     bool use_gpu,
     double& out_gpu_upload_sec,
-    double& out_gpu_kernel_sec
+    double& out_gpu_kernel_sec,
+    void* shared_gpu_ctx_opaque = nullptr
 ) {
     out_gpu_upload_sec = 0.0;
     out_gpu_kernel_sec = 0.0;
@@ -2003,57 +2006,106 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
         for (const auto& g : genomes) total_bp_all += g.total_bp;
 
         if (total_bp_all <= 16500000000ull) {
-            CudaGenomeContext gpu_ctx;
-            auto tu0 = std::chrono::steady_clock::now();
-            gpu_ctx.upload_genomes(genomes);
-            auto tu1 = std::chrono::steady_clock::now();
-            out_gpu_upload_sec += std::chrono::duration<double>(tu1 - tu0).count();
-
-            std::vector<GPUBatchBox> gboxes;
-            gboxes.reserve(jobs.size());
-            for (size_t ji = 0; ji < jobs.size(); ++ji) {
-                const auto& jb = jobs[ji];
-                int32_t bmin = jb.is_close ? 1320 : 1420;
-                append_tiled_gpu_box(
-                    gboxes, static_cast<int>(ji),
-                    genomes[jb.src_sp], jb.src_ctg, jb.ssa, jb.sea,
-                    genomes[jb.dst_sp], jb.dst_ctg, jb.dsa, jb.dea,
-                    jb.strand, jb.is_close, false, bmin, jb.is_close ? 0 : 1
-                );
+            std::unique_ptr<CudaGenomeContext> local_gpu_ctx;
+            CudaGenomeContext* active_ctx = static_cast<CudaGenomeContext*>(shared_gpu_ctx_opaque);
+            if (!active_ctx) {
+                local_gpu_ctx = std::make_unique<CudaGenomeContext>();
+                auto tu0 = std::chrono::steady_clock::now();
+                local_gpu_ctx->upload_genomes(genomes);
+                auto tu1 = std::chrono::steady_clock::now();
+                out_gpu_upload_sec += std::chrono::duration<double>(tu1 - tu0).count();
+                active_ctx = local_gpu_ctx.get();
             }
 
-            std::vector<std::vector<RawHSP>> g_hsps;
-            auto tk0 = std::chrono::steady_clock::now();
-            gpu_ctx.run_boxes_on_gpus(genomes, gboxes, g_hsps);
-            auto tk1 = std::chrono::steady_clock::now();
-            out_gpu_kernel_sec += std::chrono::duration<double>(tk1 - tk0).count();
+            // Double-Buffered Heterogeneous CPU + Multi-GPU Wave Pipeline:
+            // While `n_gpus` OS threads execute GPU seed-and-extend on wave `w`, the remaining OpenMP CPU
+            // threads simultaneously run colinear HSP chaining + BAR Gap-Stitcher on wave `w - 1`!
+            constexpr size_t WAVE_JOBS = 12288ull;
+            const size_t num_waves = (jobs.size() + WAVE_JOBS - 1ull) / WAVE_JOBS;
+            const int max_omp = std::max(1, omp_get_max_threads());
+            const int overlap_cpu_threads = std::max(1, max_omp - std::min(active_ctx->num_gpus(), max_omp / 2));
 
-            std::vector<std::vector<size_t>> boxes_of_job(jobs.size());
-            for (size_t bi = 0; bi < gboxes.size(); ++bi) {
-                boxes_of_job[gboxes[bi].pair_idx].push_back(bi);
-            }
+            struct GpuWaveBatch {
+                size_t j_lo = 0, j_hi = 0;
+                std::vector<GPUBatchBox> boxes;
+                std::vector<std::pair<uint32_t, uint32_t>> job_box_span;
+                std::vector<std::vector<RawHSP>> hsps;
+                double kern_sec = 0.0;
+            };
 
-            #pragma omp parallel for schedule(dynamic, 32)
-            for (size_t ji = 0; ji < jobs.size(); ++ji) {
-                auto& segs = per_job_segs[ji];
-                for (size_t bi : boxes_of_job[ji]) {
-                    const auto& bx = gboxes[bi];
-                    uint32_t len_a = bx.ea - bx.sa;
-                    uint32_t len_b = bx.eb - bx.sb;
-                    if (g_hsps[bi].empty() && (len_a > 3800u || len_b > 3800u)) continue;
-                    const auto& ca = genomes[bx.sp_a].contigs[bx.ctg_a];
-                    const auto& cb = genomes[bx.sp_b].contigs[bx.ctg_b];
-                    uint32_t rc_off = (bx.strand == '+') ? bx.sb : (bx.tot_b - bx.eb);
-                    const uint8_t* pa_ptr = ca.seq2b.data() + bx.sa;
-                    const uint8_t* pb_ptr = (bx.strand == '+') ? (cb.seq2b.data() + bx.sb) : (cb.rc_seq2b.data() + rc_off);
-                    chain_hsps_to_segments(
-                        g_hsps[bi], pa_ptr, pb_ptr, bx.tot_b, bx.sa, bx.sb, len_b,
-                        bx.sp_a, bx.ctg_a, bx.sp_b, bx.ctg_b, bx.strand, bx.high_gc != 0,
-                        bx.min_score, bx.source_mode, false, true, segs, len_a
+            auto build_wave = [&](size_t w, GpuWaveBatch& wb) {
+                wb.j_lo = w * WAVE_JOBS;
+                wb.j_hi = std::min(jobs.size(), wb.j_lo + WAVE_JOBS);
+                size_t cnt = wb.j_hi - wb.j_lo;
+                wb.boxes.clear();
+                wb.boxes.reserve(cnt * 2);
+                wb.job_box_span.resize(cnt);
+                for (size_t idx = 0; idx < cnt; ++idx) {
+                    size_t ji = wb.j_lo + idx;
+                    const auto& jb = jobs[ji];
+                    int32_t bmin = jb.is_close ? 1320 : 1420;
+                    uint32_t b0 = static_cast<uint32_t>(wb.boxes.size());
+                    append_tiled_gpu_box(
+                        wb.boxes, static_cast<int>(ji),
+                        genomes[jb.src_sp], jb.src_ctg, jb.ssa, jb.sea,
+                        genomes[jb.dst_sp], jb.dst_ctg, jb.dsa, jb.dea,
+                        jb.strand, jb.is_close, false, bmin, jb.is_close ? 0 : 1
                     );
+                    uint32_t b1 = static_cast<uint32_t>(wb.boxes.size());
+                    wb.job_box_span[idx] = {b0, b1};
                 }
-                deduplicate_pair_segments(segs);
+            };
+
+            auto run_gpu_wave = [&](GpuWaveBatch& wb) {
+                auto tk0 = std::chrono::steady_clock::now();
+                active_ctx->run_boxes_on_gpus(genomes, wb.boxes, wb.hsps);
+                auto tk1 = std::chrono::steady_clock::now();
+                wb.kern_sec = std::chrono::duration<double>(tk1 - tk0).count();
+            };
+
+            auto chain_cpu_wave = [&](GpuWaveBatch& wb, int n_cpu_thr) {
+                size_t cnt = wb.j_hi - wb.j_lo;
+                #pragma omp parallel for num_threads(n_cpu_thr) schedule(dynamic, 32)
+                for (size_t idx = 0; idx < cnt; ++idx) {
+                    size_t ji = wb.j_lo + idx;
+                    auto& segs = per_job_segs[ji];
+                    auto [b0, b1] = wb.job_box_span[idx];
+                    for (uint32_t bi = b0; bi < b1; ++bi) {
+                        const auto& bx = wb.boxes[bi];
+                        uint32_t len_a = bx.ea - bx.sa;
+                        uint32_t len_b = bx.eb - bx.sb;
+                        if (wb.hsps[bi].empty() && (len_a > 3800u || len_b > 3800u)) continue;
+                        const auto& ca = genomes[bx.sp_a].contigs[bx.ctg_a];
+                        const auto& cb = genomes[bx.sp_b].contigs[bx.ctg_b];
+                        uint32_t rc_off = (bx.strand == '+') ? bx.sb : (bx.tot_b - bx.eb);
+                        const uint8_t* pa_ptr = ca.seq2b.data() + bx.sa;
+                        const uint8_t* pb_ptr = (bx.strand == '+') ? (cb.seq2b.data() + bx.sb) : (cb.rc_seq2b.data() + rc_off);
+                        chain_hsps_to_segments(
+                            wb.hsps[bi], pa_ptr, pb_ptr, bx.tot_b, bx.sa, bx.sb, len_b,
+                            bx.sp_a, bx.ctg_a, bx.sp_b, bx.ctg_b, bx.strand, bx.high_gc != 0,
+                            bx.min_score, bx.source_mode, false, true, segs, len_a
+                        );
+                        std::vector<RawHSP>().swap(wb.hsps[bi]);
+                    }
+                    deduplicate_pair_segments(segs);
+                }
+            };
+
+            GpuWaveBatch cur_wave;
+            build_wave(0, cur_wave);
+            run_gpu_wave(cur_wave);
+            out_gpu_kernel_sec += cur_wave.kern_sec;
+
+            for (size_t w = 1; w < num_waves; ++w) {
+                GpuWaveBatch next_wave;
+                build_wave(w, next_wave);
+                std::thread gpu_worker([&]() { run_gpu_wave(next_wave); });
+                chain_cpu_wave(cur_wave, overlap_cpu_threads);
+                gpu_worker.join();
+                out_gpu_kernel_sec += next_wave.kern_sec;
+                cur_wave = std::move(next_wave);
             }
+            chain_cpu_wave(cur_wave, max_omp);
         } else {
             size_t N = genomes.size();
             constexpr size_t CHUNK_SP = 2;

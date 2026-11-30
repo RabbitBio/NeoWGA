@@ -1,10 +1,12 @@
 #ifdef USE_CUDA
 
 #include "gpu_aligner.hpp"
+#include <algorithm>
 #include <cstring>
 #include <cuda_runtime.h>
 #include <omp.h>
 #include <stdexcept>
+#include <thread>
 
 #define CUDA_CHECK(call)                                                                          \
     do {                                                                                          \
@@ -239,9 +241,9 @@ __global__ void gpu_batch_align_boxes_kernel(
     const int32_t min_hsp = is_close ? 950 : (is_rescue ? 1850 : 1120);
     const int32_t xdrop = is_close ? 360 : 680;
 
-    constexpr uint32_t B_TILE = 1600u;
+    const uint32_t b_tile = (is_close || is_rescue) ? 3840u : 2112u;
     constexpr uint32_t B_OVERLAP = 64u;
-    constexpr uint32_t B_STRIDE = B_TILE - B_OVERLAP;
+    const uint32_t b_stride = b_tile - B_OVERLAP;
 
     auto insert_seed = [&](uint32_t full_key, uint32_t off_in_tile) {
         uint32_t set_idx = ((full_key * 2654435761u) >> 22) & 1023u;
@@ -256,14 +258,19 @@ __global__ void gpu_batch_align_boxes_kernel(
         }
     };
 
-    for (uint32_t b_start = 0; b_start < task.len_b; b_start += B_STRIDE) {
-        uint32_t tile_len = min(B_TILE, task.len_b - b_start);
+    // Persist `s_diag_cov` across ALL B-tiles of this box using box-global diagonal coordinates
+    // so multi-kb HSPs extended in tile k are never re-extended in tiles k+1, k+2, ...!
+    for (uint32_t i = threadIdx.x; i < 2048; i += blockDim.x) {
+        s_diag_cov[i] = 0u;
+    }
+
+    for (uint32_t b_start = 0; b_start < task.len_b; b_start += b_stride) {
+        uint32_t tile_len = min(b_tile, task.len_b - b_start);
         if (tile_len < 24) break;
 
         for (uint32_t i = threadIdx.x; i < 8192; i += blockDim.x) s_table[i] = 0xFFFFFFFFu;
         for (uint32_t i = threadIdx.x; i < 2048; i += blockDim.x) {
             s_diag_last[i] = 0u;
-            s_diag_cov[i]  = 0u;
         }
         __syncthreads();
 
@@ -323,7 +330,7 @@ __global__ void gpu_batch_align_boxes_kernel(
 
                         uint32_t off_b_tile = entry & 0xFFFu;
                         uint32_t pb = b_start + off_b_tile;
-                        uint32_t raw_qd = (pa + tile_len - off_b_tile) >> (is_close ? 2 : 3);
+                        uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
                         uint32_t dslot = raw_qd % 2042u + 2u;
                         uint32_t qd_tag = (raw_qd / 2042u) + 1u;
 
@@ -353,7 +360,7 @@ __global__ void gpu_batch_align_boxes_kernel(
                                 }
                             }
                             if (!trig && !is_rescue) {
-                                bool is_codon_t3 = ((fk >> 21) == 2u);
+                                bool is_codon_t3 = ((fk >> 20) == 2u);
                                 uint32_t sh = min(12u, min(pa, pb));
                                 uint32_t pla = pa - sh, plb = pb - sh;
                                 uint32_t cl = min(is_codon_t3 ? 38u : 48u, min(task.len_a - pla, task.len_b - plb));
@@ -369,6 +376,15 @@ __global__ void gpu_batch_align_boxes_kernel(
                             uint32_t pla = pa - sh, plb = pb - sh;
                             uint32_t cl = min(44u, min(task.len_a - pla, task.len_b - plb));
                             if (cl >= 22 && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= 440) {
+                                // Claim [pa, pa + 24) on `s_diag_cov[dslot]` BEFORE X-drop + gapped DP so ~25 intra-warp
+                                // threads hitting the same conserved exon/UCE diagonal do not all run identical DP & PCIe writes!
+                                uint32_t claim_cov = (qd_tag << 16) | min(65535u, pa + 24u);
+                                uint32_t prev_cov = atomicMax(&s_diag_cov[dslot], claim_cov);
+                                if ((prev_cov >> 16) == qd_tag) {
+                                    uint32_t p_end = prev_cov & 0xFFFFu;
+                                    if (pa < p_end && p_end <= pa + 1200u) continue;
+                                }
+
                                 int32_t cur = 0, best_l = 0;
                                 uint32_t le = 0, ble = 0, lm = 0, blm = 0;
                                 while (pa > le && pb > le) {
@@ -433,6 +449,13 @@ __global__ void gpu_batch_align_boxes_kernel(
 CudaGenomeContext::~CudaGenomeContext() {
     for (auto& d : devs_) {
         cudaSetDevice(d.dev_id);
+        if (d.stream) cudaStreamDestroy(static_cast<cudaStream_t>(d.stream));
+        if (d.h_tasks_pin) cudaFreeHost(d.h_tasks_pin);
+        if (d.h_hsps_pin) cudaFreeHost(d.h_hsps_pin);
+        if (d.h_cnt_pin) cudaFreeHost(d.h_cnt_pin);
+        if (d.d_tasks) cudaFree(d.d_tasks);
+        if (d.d_hsps) cudaFree(d.d_hsps);
+        if (d.d_cnt) cudaFree(d.d_cnt);
         if (d.d_fwd_pool) cudaFree(d.d_fwd_pool);
         if (d.d_rc_pool) cudaFree(d.d_rc_pool);
     }
@@ -453,16 +476,42 @@ void CudaGenomeContext::upload_genomes(const std::vector<Genome>& genomes) {
     }
 
     constexpr uint8_t SENTINEL = 0x0Cu; // mask=1, base=4(N)
+    constexpr size_t MAX_SUB_BOXES = 32768ull;
     devs_.resize(n_gpus_);
-    #pragma omp parallel for num_threads(n_gpus_)
-    for (int g = 0; g < n_gpus_; ++g) {
-        CUDA_CHECK(cudaSetDevice(g));
-        devs_[g].dev_id = g;
-        devs_[g].pool_bytes = total_bytes;
-        CUDA_CHECK(cudaMalloc(&devs_[g].d_fwd_pool, total_bytes));
-        CUDA_CHECK(cudaMalloc(&devs_[g].d_rc_pool, total_bytes));
-        CUDA_CHECK(cudaMemset(devs_[g].d_fwd_pool, SENTINEL, total_bytes));
-        CUDA_CHECK(cudaMemset(devs_[g].d_rc_pool, SENTINEL, total_bytes));
+    {
+        std::vector<std::thread> init_thrs;
+        init_thrs.reserve(n_gpus_);
+        for (int g = 0; g < n_gpus_; ++g) {
+            init_thrs.emplace_back([&, g]() {
+                CUDA_CHECK(cudaSetDevice(g));
+                auto& dv = devs_[g];
+                dv.dev_id = g;
+                dv.pool_bytes = total_bytes;
+                cudaStream_t st = nullptr;
+                CUDA_CHECK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
+                dv.stream = st;
+                CUDA_CHECK(cudaMalloc(&dv.d_fwd_pool, total_bytes));
+                CUDA_CHECK(cudaMalloc(&dv.d_rc_pool, total_bytes));
+                CUDA_CHECK(cudaMemsetAsync(dv.d_fwd_pool, SENTINEL, total_bytes, st));
+                CUDA_CHECK(cudaMemsetAsync(dv.d_rc_pool, SENTINEL, total_bytes, st));
+
+                size_t free_b = 0, tot_b = 0;
+                CUDA_CHECK(cudaMemGetInfo(&free_b, &tot_b));
+                size_t safe_hsps = (free_b > 512ull * 1024ull * 1024ull)
+                    ? ((free_b - 256ull * 1024ull * 1024ull) / sizeof(DevRawHSP))
+                    : 4000000ull;
+                dv.cap_hsps = static_cast<uint32_t>(std::clamp<size_t>(safe_hsps, 4000000ull, 36000000ull));
+                CUDA_CHECK(cudaMalloc(&dv.d_tasks, MAX_SUB_BOXES * sizeof(DevBoxTask)));
+                CUDA_CHECK(cudaMalloc(&dv.d_hsps, static_cast<size_t>(dv.cap_hsps) * sizeof(DevRawHSP)));
+                CUDA_CHECK(cudaMalloc(&dv.d_cnt, sizeof(uint32_t)));
+                dv.h_hsps_pin_cap = 4194304u; // 4M pinned DevRawHSPs (~112 MB) for zero-copy DMA
+                CUDA_CHECK(cudaMallocHost(&dv.h_tasks_pin, MAX_SUB_BOXES * sizeof(DevBoxTask)));
+                CUDA_CHECK(cudaMallocHost(&dv.h_hsps_pin, static_cast<size_t>(dv.h_hsps_pin_cap) * sizeof(DevRawHSP)));
+                CUDA_CHECK(cudaMallocHost(&dv.h_cnt_pin, sizeof(uint32_t)));
+                CUDA_CHECK(cudaStreamSynchronize(st));
+            });
+        }
+        for (auto& t : init_thrs) t.join();
     }
 
     constexpr size_t CHUNK = 64ull * 1024ull * 1024ull;
@@ -470,12 +519,19 @@ void CudaGenomeContext::upload_genomes(const std::vector<Genome>& genomes) {
     size_t chunk_base = 0;
     auto flush_chunk = [&](size_t valid_len) {
         if (valid_len == 0) return;
-        #pragma omp parallel for num_threads(n_gpus_)
+        std::vector<std::thread> up_thrs;
+        up_thrs.reserve(n_gpus_);
         for (int g = 0; g < n_gpus_; ++g) {
-            CUDA_CHECK(cudaSetDevice(devs_[g].dev_id));
-            CUDA_CHECK(cudaMemcpy(devs_[g].d_fwd_pool + chunk_base, b_fwd.data(), valid_len, cudaMemcpyHostToDevice));
-            CUDA_CHECK(cudaMemcpy(devs_[g].d_rc_pool + chunk_base, b_rc.data(), valid_len, cudaMemcpyHostToDevice));
+            up_thrs.emplace_back([&, g]() {
+                auto& dv = devs_[g];
+                CUDA_CHECK(cudaSetDevice(dv.dev_id));
+                auto st = static_cast<cudaStream_t>(dv.stream);
+                CUDA_CHECK(cudaMemcpyAsync(dv.d_fwd_pool + chunk_base, b_fwd.data(), valid_len, cudaMemcpyHostToDevice, st));
+                CUDA_CHECK(cudaMemcpyAsync(dv.d_rc_pool + chunk_base, b_rc.data(), valid_len, cudaMemcpyHostToDevice, st));
+                CUDA_CHECK(cudaStreamSynchronize(st));
+            });
         }
+        for (auto& t : up_thrs) t.join();
         std::fill(b_fwd.begin(), b_fwd.begin() + valid_len, SENTINEL);
         std::fill(b_rc.begin(), b_rc.begin() + valid_len, SENTINEL);
     };
@@ -499,9 +555,17 @@ void CudaGenomeContext::upload_genomes(const std::vector<Genome>& genomes) {
                 const uint8_t* mr = ctg.rc_mask.data() + pos;
                 uint8_t* df = b_fwd.data() + rel;
                 uint8_t* dr = b_rc.data() + rel;
-                for (size_t k = 0; k < take; ++k) {
-                    df[k] = static_cast<uint8_t>(((mf[k] & 1u) << 3) | (sf[k] & 7u));
-                    dr[k] = static_cast<uint8_t>(((mr[k] & 1u) << 3) | (sr[k] & 7u));
+                if (take >= 65536) {
+                    #pragma omp parallel for schedule(static)
+                    for (size_t k = 0; k < take; ++k) {
+                        df[k] = static_cast<uint8_t>(((mf[k] & 1u) << 3) | (sf[k] & 7u));
+                        dr[k] = static_cast<uint8_t>(((mr[k] & 1u) << 3) | (sr[k] & 7u));
+                    }
+                } else {
+                    for (size_t k = 0; k < take; ++k) {
+                        df[k] = static_cast<uint8_t>(((mf[k] & 1u) << 3) | (sf[k] & 7u));
+                        dr[k] = static_cast<uint8_t>(((mr[k] & 1u) << 3) | (sr[k] & 7u));
+                    }
                 }
                 pos += take;
             }
@@ -521,32 +585,29 @@ void CudaGenomeContext::run_boxes_on_gpus(
     if (boxes.empty() || n_gpus_ <= 0) return;
 
     size_t total_boxes = boxes.size();
-    #pragma omp parallel num_threads(n_gpus_)
-    {
-        int g = omp_get_thread_num();
-        CUDA_CHECK(cudaSetDevice(devs_[g].dev_id));
+    std::vector<std::thread> gpu_threads;
+    gpu_threads.reserve(n_gpus_);
 
+    for (int g = 0; g < n_gpus_; ++g) {
         size_t b_lo = (total_boxes * g) / n_gpus_;
         size_t b_hi = (total_boxes * (g + 1)) / n_gpus_;
-        size_t sub_n = b_hi - b_lo;
-        if (sub_n > 0) {
+        if (b_lo >= b_hi) continue;
+
+        gpu_threads.emplace_back([&, g, b_lo, b_hi]() {
+            auto& dv = devs_[g];
+            CUDA_CHECK(cudaSetDevice(dv.dev_id));
+            auto st = static_cast<cudaStream_t>(dv.stream);
+            auto* d_tasks = static_cast<DevBoxTask*>(dv.d_tasks);
+            auto* d_hsps  = static_cast<DevRawHSP*>(dv.d_hsps);
+            auto* h_tasks = static_cast<DevBoxTask*>(dv.h_tasks_pin);
+            auto* h_pin   = static_cast<DevRawHSP*>(dv.h_hsps_pin);
+
             constexpr size_t MAX_SUB_BOXES = 32768ull;
-            constexpr uint32_t CAP_HSPS = 110000000u;
-            size_t alloc_boxes = std::min(sub_n, MAX_SUB_BOXES);
-            uint32_t max_hsps = static_cast<uint32_t>(std::min<size_t>(CAP_HSPS, alloc_boxes * 3072ull + 262144ull));
+            size_t sub_n = b_hi - b_lo;
+            std::vector<DevRawHSP> h_fallback;
 
-            DevBoxTask* d_tasks = nullptr;
-            DevRawHSP* d_hsps = nullptr;
-            uint32_t* d_cnt = nullptr;
-            CUDA_CHECK(cudaMalloc(&d_tasks, alloc_boxes * sizeof(DevBoxTask)));
-            CUDA_CHECK(cudaMalloc(&d_hsps, max_hsps * sizeof(DevRawHSP)));
-            CUDA_CHECK(cudaMalloc(&d_cnt, sizeof(uint32_t)));
-
-            std::vector<DevBoxTask> h_tasks;
-            std::vector<DevRawHSP> h_out;
             for (size_t off = 0; off < sub_n; off += MAX_SUB_BOXES) {
                 size_t cur_n = std::min(MAX_SUB_BOXES, sub_n - off);
-                h_tasks.resize(cur_n);
                 for (size_t i = 0; i < cur_n; ++i) {
                     const auto& bx = boxes[b_lo + off + i];
                     uint64_t base_a = ctg_offsets_[bx.sp_a][bx.ctg_a] + bx.sa;
@@ -560,38 +621,47 @@ void CudaGenomeContext::run_boxes_on_gpus(
                     };
                 }
 
-                uint32_t cur_max_hsps = static_cast<uint32_t>(std::min<size_t>(max_hsps, cur_n * 3072ull + 262144ull));
-                CUDA_CHECK(cudaMemcpy(d_tasks, h_tasks.data(), cur_n * sizeof(DevBoxTask), cudaMemcpyHostToDevice));
-                CUDA_CHECK(cudaMemset(d_cnt, 0, sizeof(uint32_t)));
+                uint32_t cur_max_hsps = static_cast<uint32_t>(
+                    std::min<size_t>(dv.cap_hsps, cur_n * 1536ull + 262144ull)
+                );
+                CUDA_CHECK(cudaMemcpyAsync(d_tasks, h_tasks, cur_n * sizeof(DevBoxTask), cudaMemcpyHostToDevice, st));
+                CUDA_CHECK(cudaMemsetAsync(dv.d_cnt, 0, sizeof(uint32_t), st));
 
-                gpu_batch_align_boxes_kernel<<<static_cast<uint32_t>(cur_n), 256>>>(
-                    devs_[g].d_fwd_pool, devs_[g].d_rc_pool,
+                gpu_batch_align_boxes_kernel<<<static_cast<uint32_t>(cur_n), 256, 0, st>>>(
+                    dv.d_fwd_pool, dv.d_rc_pool,
                     d_tasks, static_cast<uint32_t>(cur_n),
-                    d_hsps, d_cnt, cur_max_hsps
+                    d_hsps, dv.d_cnt, cur_max_hsps
                 );
                 CUDA_CHECK(cudaGetLastError());
-                CUDA_CHECK(cudaDeviceSynchronize());
 
-                uint32_t h_cnt = 0;
-                CUDA_CHECK(cudaMemcpy(&h_cnt, d_cnt, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-                h_cnt = std::min(h_cnt, cur_max_hsps);
-                h_out.resize(h_cnt);
+                CUDA_CHECK(cudaMemcpyAsync(dv.h_cnt_pin, dv.d_cnt, sizeof(uint32_t), cudaMemcpyDeviceToHost, st));
+                CUDA_CHECK(cudaStreamSynchronize(st));
+
+                uint32_t h_cnt = std::min(*dv.h_cnt_pin, cur_max_hsps);
+                const DevRawHSP* out_ptr = h_pin;
                 if (h_cnt > 0) {
-                    CUDA_CHECK(cudaMemcpy(h_out.data(), d_hsps, h_cnt * sizeof(DevRawHSP), cudaMemcpyDeviceToHost));
+                    if (h_cnt <= dv.h_hsps_pin_cap) {
+                        CUDA_CHECK(cudaMemcpyAsync(h_pin, d_hsps, h_cnt * sizeof(DevRawHSP), cudaMemcpyDeviceToHost, st));
+                        CUDA_CHECK(cudaStreamSynchronize(st));
+                    } else {
+                        h_fallback.resize(h_cnt);
+                        CUDA_CHECK(cudaMemcpyAsync(h_fallback.data(), d_hsps, h_cnt * sizeof(DevRawHSP), cudaMemcpyDeviceToHost, st));
+                        CUDA_CHECK(cudaStreamSynchronize(st));
+                        out_ptr = h_fallback.data();
+                    }
                 }
 
-                for (const auto& dh : h_out) {
+                for (uint32_t hi = 0; hi < h_cnt; ++hi) {
+                    const auto& dh = out_ptr[hi];
                     out_box_hsps[b_lo + off + dh.box_idx].push_back(
                         RawHSP{dh.sa, dh.ea, dh.sb, dh.eb, dh.score, dh.matches}
                     );
                 }
             }
-
-            cudaFree(d_tasks);
-            cudaFree(d_hsps);
-            cudaFree(d_cnt);
-        }
+        });
     }
+
+    for (auto& t : gpu_threads) t.join();
 }
 
 } // namespace avian

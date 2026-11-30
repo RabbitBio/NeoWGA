@@ -34,9 +34,9 @@ inline void append_tiled_gpu_box(
     for (uint32_t cur_a = sa; cur_a < ea; cur_a += (TILE_A - OV_A)) {
         uint32_t sub_ea = std::min(ea, cur_a + TILE_A);
         if (sub_ea <= cur_a + 50) break;
-        // Proportionally narrow B window when box is colinear (+4 kb margin) unless rescue mode
+        // Proportionally narrow B window when box is colinear (+6 kb margin) unless rescue mode
         uint32_t sub_sb = sb, sub_eb = eb;
-        if (!is_rescue && len_b > TILE_A * 2) {
+        if (!is_rescue && len_b > TILE_A + 8192u) {
             double f0 = static_cast<double>(cur_a - sa) / len_a;
             double f1 = static_cast<double>(sub_ea - sa) / len_a;
             if (strand == '-') { double t = 1.0 - f1; f1 = 1.0 - f0; f0 = t; }

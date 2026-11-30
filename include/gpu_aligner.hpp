@@ -47,6 +47,15 @@ private:
         uint8_t* d_fwd_pool = nullptr; // 1 byte/bp packed: `((softmask & 1) << 3) | (seq2b & 7)` -> halves VRAM to 24 GB for 12 Gb!
         uint8_t* d_rc_pool = nullptr;  // 1 byte/bp packed reverse-complement + rc_mask
         size_t pool_bytes = 0;
+        void* d_tasks = nullptr;       // persistent DevBoxTask buffer (eliminates per-wave cudaMalloc global sync!)
+        void* d_hsps = nullptr;        // persistent DevRawHSP buffer
+        uint32_t* d_cnt = nullptr;     // persistent atomic HSP counter
+        uint32_t cap_hsps = 0;
+        void* h_tasks_pin = nullptr;   // pinned host DevBoxTask buffer for true async PCIe DMA
+        void* h_hsps_pin = nullptr;    // pinned host DevRawHSP buffer (4M entries = 112 MB)
+        uint32_t h_hsps_pin_cap = 0;
+        uint32_t* h_cnt_pin = nullptr; // pinned host counter
+        void* stream = nullptr;        // persistent non-blocking cudaStream_t
     };
     int n_gpus_ = 0;
     std::vector<DeviceData> devs_;

@@ -1034,6 +1034,117 @@ inline void chain_hsps_to_segments(
 }
 
 // ============================================================================
+// L2-Cache Generation-Stamped Seed Hash Index (`L2SeedHashTable`)
+// Replaces O(L log L) `std::sort(ka)` + `std::sort(kb)` + `std::sort(hit_pairs)`
+// across millions of SyntenyBox & Intron-Slot calls with an exact O(L) stream!
+// ============================================================================
+struct L2SeedHashTable {
+    static constexpr uint32_t BUCKETS = 65536u;
+    static constexpr uint32_t MASK = BUCKETS - 1u;
+
+    struct PosNode {
+        uint32_t pb;
+        int32_t next;
+    };
+    struct KeyGroup {
+        uint32_t key;
+        int32_t head_pos;
+        int32_t tail_pos;
+        uint16_t count_b;
+        uint16_t count_a;
+        int32_t next_grp;
+    };
+    struct MatchedA {
+        uint32_t pa;
+        int32_t grp_idx;
+        uint8_t flag;
+    };
+
+    std::vector<uint32_t> bucket_gen;
+    std::vector<int32_t> bucket_head;
+    std::vector<KeyGroup> groups;
+    std::vector<PosNode> pbs;
+    std::vector<MatchedA> matched_a;
+    uint32_t gen = 1;
+
+    L2SeedHashTable() : bucket_gen(BUCKETS, 0u), bucket_head(BUCKETS, -1) {
+        groups.reserve(32768);
+        pbs.reserve(49152);
+        matched_a.reserve(4096);
+    }
+
+    inline void reset() {
+        ++gen;
+        if (gen == 0u) {
+            std::fill(bucket_gen.begin(), bucket_gen.end(), 0u);
+            gen = 1u;
+        }
+        groups.clear();
+        pbs.clear();
+        matched_a.clear();
+    }
+
+    static inline uint32_t hash_key(uint32_t k) {
+        k ^= k >> 16;
+        k *= 0x7feb352du;
+        k ^= k >> 15;
+        return k & MASK;
+    }
+
+    inline void insert_b(uint32_t key, uint32_t pb, uint16_t max_occ) {
+        uint32_t h = hash_key(key);
+        int32_t gi = (bucket_gen[h] == gen) ? bucket_head[h] : -1;
+        while (gi >= 0) {
+            auto& g = groups[static_cast<size_t>(gi)];
+            if (g.key == key) {
+                if (g.count_b <= max_occ) {
+                    ++g.count_b;
+                    if (g.count_b <= max_occ) {
+                        int32_t pi = static_cast<int32_t>(pbs.size());
+                        pbs.push_back(PosNode{pb, -1});
+                        pbs[static_cast<size_t>(g.tail_pos)].next = pi;
+                        g.tail_pos = pi;
+                    }
+                }
+                return;
+            }
+            gi = g.next_grp;
+        }
+        int32_t pi = static_cast<int32_t>(pbs.size());
+        pbs.push_back(PosNode{pb, -1});
+        int32_t old_head = (bucket_gen[h] == gen) ? bucket_head[h] : -1;
+        int32_t new_gi = static_cast<int32_t>(groups.size());
+        groups.push_back(KeyGroup{key, pi, pi, 1u, 0u, old_head});
+        bucket_gen[h] = gen;
+        bucket_head[h] = new_gi;
+    }
+
+    inline void record_a(uint32_t key, uint32_t pa, uint16_t max_occ, uint8_t flag = 0u) {
+        uint32_t h = hash_key(key);
+        if (bucket_gen[h] != gen) return;
+        int32_t gi = bucket_head[h];
+        while (gi >= 0) {
+            auto& g = groups[static_cast<size_t>(gi)];
+            if (g.key == key) {
+                if (g.count_b <= max_occ) {
+                    if (g.count_a <= max_occ) ++g.count_a;
+                    if (g.count_a <= max_occ) {
+                        matched_a.push_back(MatchedA{pa, gi, flag});
+                    }
+                }
+                return;
+            }
+            gi = g.next_grp;
+        }
+    }
+};
+
+inline L2SeedHashTable& tls_seed_hash() {
+    static thread_local L2SeedHashTable tbl;
+    return tbl;
+}
+
+// ============================================================================
 // ENGINE 1: Close-Homology Pipeline (now with Gapped Terminal X-drop!)
 // ============================================================================
 inline void align_window_close(
@@ -1058,11 +1169,11 @@ inline void align_window_close(
     const uint8_t* msk_b = (strand == '+') ? (cb.softmask.data() + sb) : (cb.rc_mask.data() + rc_off);
     bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
 
-    static thread_local std::vector<uint64_t> ka, kb, hit_pairs;
-    ka.clear(); kb.clear(); hit_pairs.clear();
+    auto& sht = tls_seed_hash();
+    sht.reset();
 
-    auto extract_syncmers = [](const uint8_t* s, const uint8_t* m, uint32_t n, std::vector<uint64_t>& vec) {
-        const uint32_t k_mask = (1u << 26) - 1u; // k=13 Open Syncmers (s=7, offset=3 -> density ~1/6)
+    auto scan_syncmers = [&](const uint8_t* s, const uint8_t* m, uint32_t n, bool is_b) {
+        const uint32_t k_mask = (1u << 26) - 1u;
         const uint32_t s_mask = (1u << 14) - 1u;
         static const int ex8[8] = {0, 1, 3, 4, 6, 7, 9, 10};
         static const int ry4[4] = {2, 5, 8, 11};
@@ -1083,63 +1194,63 @@ inline void align_window_close(
                         uint32_t h = sub * 2654435761u;
                         if (h < min_h) { min_h = h; min_pos = j; }
                     }
-                    if (min_pos == 3) vec.push_back((static_cast<uint64_t>(kmer) << 32) | start);
+                    if (min_pos == 3) {
+                        if (is_b) sht.insert_b(kmer, start, 8u);
+                        else      sht.record_a(kmer, start, 8u);
+                    }
                     if ((start & 1u) == 0u) {
                         uint32_t cw = 0;
                         for (int q = 0; q < 8; ++q) cw = (cw << 2) | s[start + ex8[q]];
                         for (int q = 0; q < 4; ++q) cw = (cw << 1) | twobit_to_ry(s[start + ry4[q]]);
                         cw |= (1u << 28);
-                        vec.push_back((static_cast<uint64_t>(cw) << 32) | start);
+                        if (is_b) sht.insert_b(cw, start, 8u);
+                        else      sht.record_a(cw, start, 8u);
                     }
                 }
             }
         }
-        std::sort(vec.begin(), vec.end());
     };
 
-    extract_syncmers(ptr_a, msk_a, len_a, ka);
-    extract_syncmers(ptr_b, msk_b, len_b, kb);
-
-    size_t ia = 0, ib = 0;
-    while (ia < ka.size() && ib < kb.size()) {
-        uint32_t key_a = static_cast<uint32_t>(ka[ia] >> 32);
-        uint32_t key_b = static_cast<uint32_t>(kb[ib] >> 32);
-        if (key_a < key_b) { ++ia; continue; }
-        if (key_b < key_a) { ++ib; continue; }
-        size_t ea_idx = ia + 1;
-        while (ea_idx < ka.size() && static_cast<uint32_t>(ka[ea_idx] >> 32) == key_a) ++ea_idx;
-        size_t eb_idx = ib + 1;
-        while (eb_idx < kb.size() && static_cast<uint32_t>(kb[eb_idx] >> 32) == key_b) ++eb_idx;
-        if (ea_idx - ia <= 8 && eb_idx - ib <= 8) {
-            for (size_t u = ia; u < ea_idx; ++u) {
-                uint64_t pa = ka[u] & 0xFFFFFFFFull;
-                for (size_t v = ib; v < eb_idx; ++v) hit_pairs.push_back((pa << 32) | (kb[v] & 0xFFFFFFFFull));
-            }
-        }
-        ia = ea_idx; ib = eb_idx;
-    }
-    std::sort(hit_pairs.begin(), hit_pairs.end());
+    scan_syncmers(ptr_b, msk_b, len_b, true);
+    if (!sht.groups.empty()) scan_syncmers(ptr_a, msk_a, len_a, false);
 
     auto& dtbl = tls_diag_table();
     dtbl.reset_for_span(((len_a + len_b) >> 2) + 8);
 
     std::vector<RawHSP> hsps;
-    for (uint64_t hp : hit_pairs) {
-        uint32_t pa = static_cast<uint32_t>(hp >> 32);
-        uint32_t pb = static_cast<uint32_t>(hp);
-        uint32_t qdiag = (pa + len_b - pb) >> 2;
-        auto& st = dtbl.get(qdiag);
-        if (pa < st.covered_until) continue;
-        uint32_t sh = std::min({12u, pa, pb});
-        uint32_t pla = pa - sh, plb = pb - sh;
-        uint32_t chk_l = std::min({44u, len_a - pla, len_b - plb});
-        uint32_t dummy_m = 0;
-        if (chk_l < 22 || score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dummy_m) < 440) continue;
-        RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 360, true);
-        if (h.score >= 950) {
-            st.covered_until = h.ea;
-            hsps.push_back(h);
+    uint32_t local_pbs[32];
+    size_t mi = 0;
+    while (mi < sht.matched_a.size()) {
+        uint32_t pa = sht.matched_a[mi].pa;
+        size_t mj = mi;
+        uint32_t n_pb = 0;
+        while (mj < sht.matched_a.size() && sht.matched_a[mj].pa == pa) {
+            const auto& g = sht.groups[static_cast<size_t>(sht.matched_a[mj].grp_idx)];
+            if (g.count_a <= 8u) {
+                for (int32_t pi = g.head_pos; pi >= 0 && n_pb < 32u; pi = sht.pbs[static_cast<size_t>(pi)].next) {
+                    local_pbs[n_pb++] = sht.pbs[static_cast<size_t>(pi)].pb;
+                }
+            }
+            ++mj;
         }
+        if (n_pb > 1u) std::sort(local_pbs, local_pbs + n_pb);
+        for (uint32_t q = 0; q < n_pb; ++q) {
+            uint32_t pb = local_pbs[q];
+            uint32_t qdiag = (pa + len_b - pb) >> 2;
+            auto& st = dtbl.get(qdiag);
+            if (pa < st.covered_until) continue;
+            uint32_t sh = std::min({12u, pa, pb});
+            uint32_t pla = pa - sh, plb = pb - sh;
+            uint32_t chk_l = std::min({44u, len_a - pla, len_b - plb});
+            uint32_t dummy_m = 0;
+            if (chk_l < 22 || score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dummy_m) < 440) continue;
+            RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 360, true);
+            if (h.score >= 950) {
+                st.covered_until = h.ea;
+                hsps.push_back(h);
+            }
+        }
+        mi = mj;
     }
 
     chain_hsps_to_segments(
@@ -1245,53 +1356,41 @@ inline void align_window_distant(
     // Idea 2 uses faster step=2 to grab Tier-2a anchors, then fills <=4.8kb micro-gaps via direct banded SW!
     uint32_t step_a = is_rescue_mode ? 2 : ((strat == DistantStrategy::IDEA1_MULTISEED_GAPPED) ? 1 : 2);
     uint32_t step_b = is_rescue_mode ? 2 : 1;
+    const uint16_t max_occ = static_cast<uint16_t>(
+        is_rescue_mode ? 8 : std::clamp<size_t>(14 + (std::max(len_a, len_b) >> 10), 16, 56)
+    );
 
-    static thread_local std::vector<uint64_t> ka, kb, hit_pairs;
-    ka.clear(); kb.clear(); hit_pairs.clear();
+    auto& sht = tls_seed_hash();
+    sht.reset();
 
-    auto collect_seeds = [&](const uint8_t* s, const uint8_t* m, uint32_t n, uint32_t step, std::vector<uint64_t>& vec) {
-        for (uint32_t p = 0; p + 23 <= n; p += step) {
-            if (m[p] && m[p + 8] && m[p + 16] && s[p] == s[p + 2] && s[p + 1] == s[p + 3]) continue;
+    for (uint32_t p = 0; p + 23 <= len_b; p += step_b) {
+        if (msk_b[p] && msk_b[p + 8] && msk_b[p + 16] && ptr_b[p] == ptr_b[p + 2] && ptr_b[p + 1] == ptr_b[p + 3]) continue;
+        uint32_t k1 = 0;
+        if (is_rescue_mode) {
+            if (seed_distant_rescue(ptr_b, p, len_b, k1)) sht.insert_b(k1, p, max_occ);
+        } else {
+            if (seed_reg_t1(ptr_b, p, len_b, k1)) sht.insert_b(k1, p, max_occ);
+            uint32_t k2 = 0;
+            if (seed_reg_t2(ptr_b, p, len_b, k2)) sht.insert_b(k2, p, max_occ);
+            uint32_t k3 = 0;
+            if (seed_codon_t3(ptr_b, p, len_b, k3)) sht.insert_b(k3, p, max_occ);
+        }
+    }
+    if (!sht.groups.empty()) {
+        for (uint32_t p = 0; p + 23 <= len_a; p += step_a) {
+            if (msk_a[p] && msk_a[p + 8] && msk_a[p + 16] && ptr_a[p] == ptr_a[p + 2] && ptr_a[p + 1] == ptr_a[p + 3]) continue;
             uint32_t k1 = 0;
             if (is_rescue_mode) {
-                if (seed_distant_rescue(s, p, n, k1)) vec.push_back((static_cast<uint64_t>(k1) << 32) | p);
+                if (seed_distant_rescue(ptr_a, p, len_a, k1)) sht.record_a(k1, p, max_occ, 0u);
             } else {
-                if (seed_reg_t1(s, p, n, k1)) vec.push_back((static_cast<uint64_t>(k1) << 32) | p);
+                if (seed_reg_t1(ptr_a, p, len_a, k1)) sht.record_a(k1, p, max_occ, 0u);
                 uint32_t k2 = 0;
-                if (seed_reg_t2(s, p, n, k2)) vec.push_back((static_cast<uint64_t>(k2) << 32) | p);
+                if (seed_reg_t2(ptr_a, p, len_a, k2)) sht.record_a(k2, p, max_occ, 0u);
                 uint32_t k3 = 0;
-                if (seed_codon_t3(s, p, n, k3)) vec.push_back((static_cast<uint64_t>(k3) << 32) | p);
+                if (seed_codon_t3(ptr_a, p, len_a, k3)) sht.record_a(k3, p, max_occ, 1u);
             }
         }
-        std::sort(vec.begin(), vec.end());
-    };
-
-    collect_seeds(ptr_a, msk_a, len_a, step_a, ka);
-    collect_seeds(ptr_b, msk_b, len_b, step_b, kb);
-
-    size_t ia = 0, ib = 0;
-    const size_t max_occ = is_rescue_mode ? 8 : std::clamp<size_t>(14 + (std::max(len_a, len_b) >> 10), 16, 56);
-    while (ia < ka.size() && ib < kb.size()) {
-        uint32_t key_a = static_cast<uint32_t>(ka[ia] >> 32);
-        uint32_t key_b = static_cast<uint32_t>(kb[ib] >> 32);
-        if (key_a < key_b) { ++ia; continue; }
-        if (key_b < key_a) { ++ib; continue; }
-        size_t ea_idx = ia + 1;
-        while (ea_idx < ka.size() && static_cast<uint32_t>(ka[ea_idx] >> 32) == key_a) ++ea_idx;
-        size_t eb_idx = ib + 1;
-        while (eb_idx < kb.size() && static_cast<uint32_t>(kb[eb_idx] >> 32) == key_b) ++eb_idx;
-        if (ea_idx - ia <= max_occ && eb_idx - ib <= max_occ) {
-            uint64_t t3_flag = ((key_a >> 21) == 2u) ? 1ull : 0ull;
-            for (size_t u = ia; u < ea_idx; ++u) {
-                uint64_t pa = ka[u] & 0xFFFFFFFFull;
-                for (size_t v = ib; v < eb_idx; ++v) {
-                    hit_pairs.push_back((pa << 32) | (((kb[v] & 0x7FFFFFFFull) << 1) | t3_flag));
-                }
-            }
-        }
-        ia = ea_idx; ib = eb_idx;
     }
-    std::sort(hit_pairs.begin(), hit_pairs.end());
 
     auto& dtbl = tls_diag_table();
     uint32_t max_qd = ((len_a + len_b) >> 3) + 12;
@@ -1299,49 +1398,65 @@ inline void align_window_distant(
 
     std::vector<RawHSP> hsps;
     const int32_t min_hsp = is_rescue_mode ? 1850 : 1090;
-    for (uint64_t hp : hit_pairs) {
-        uint32_t pa = static_cast<uint32_t>(hp >> 32);
-        uint32_t raw_pb = static_cast<uint32_t>(hp);
-        bool is_codon_t3 = (raw_pb & 1u) != 0;
-        uint32_t pb = raw_pb >> 1;
-        uint32_t qdiag = ((pa + len_b - pb) >> 3) + 2;
-        auto& st = dtbl.get(qdiag);
-        if (pa < st.covered_until) continue;
-
-        // Elastic adjacent-diagonal coupling (`qdiag - 1`, `qdiag`, `qdiag + 1`) tolerating internal micro-indels!
-        uint32_t prev_pa = is_rescue_mode ? st.last_pa : dtbl.best_neighbor_last_pa(qdiag);
-        bool triggered = (prev_pa != 0xFFFFFFFFu && pa >= prev_pa + 3 && pa <= prev_pa + 270);
-
-        // Allow single-hit trigger inside synteny boxes (especially T3 12-bp codon-wobble exon seeds on short spliced exons!)
-        if (!triggered && !is_rescue_mode) {
-            uint32_t p_lo_a = (pa > 12) ? (pa - 12) : 0;
-            uint32_t sh = pa - p_lo_a;
-            uint32_t p_lo_b = (pb >= sh) ? (pb - sh) : 0;
-            uint32_t chk_l = std::min({is_codon_t3 ? 38u : 48u, len_a - p_lo_a, len_b - p_lo_b});
-            int32_t req = is_codon_t3 ? 1040 : 1140;
-            uint32_t dm = 0;
-            if (chk_l >= 32 && score_ungapped_hoxd55(ptr_a + p_lo_a, ptr_b + p_lo_b, chk_l, high_gc, dm) >= req) {
-                triggered = true;
-            }
-        }
-
-        if (triggered) {
-            uint32_t p_lo_a = (pa > 12) ? (pa - 12) : 0;
-            uint32_t sh = pa - p_lo_a;
-            uint32_t p_lo_b = (pb >= sh) ? (pb - sh) : 0;
-            uint32_t chk_l = std::min({44u, len_a - p_lo_a, len_b - p_lo_b});
-            uint32_t dummy_m = 0;
-            if (chk_l >= 22 && score_ungapped_hoxd55(ptr_a + p_lo_a, ptr_b + p_lo_b, chk_l, high_gc, dummy_m) >= 440) {
-                RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 680, true);
-                if (h.score >= min_hsp) {
-                    st.covered_until = h.ea;
-                    dtbl.get(qdiag - 1).covered_until = std::max(dtbl.get(qdiag - 1).covered_until, h.ea);
-                    dtbl.get(qdiag + 1).covered_until = std::max(dtbl.get(qdiag + 1).covered_until, h.ea);
-                    hsps.push_back(h);
+    uint32_t local_pbs[256];
+    size_t mi = 0;
+    while (mi < sht.matched_a.size()) {
+        uint32_t pa = sht.matched_a[mi].pa;
+        size_t mj = mi;
+        uint32_t n_pb = 0;
+        while (mj < sht.matched_a.size() && sht.matched_a[mj].pa == pa) {
+            const auto& g = sht.groups[static_cast<size_t>(sht.matched_a[mj].grp_idx)];
+            uint32_t flg = sht.matched_a[mj].flag;
+            if (g.count_a <= max_occ) {
+                for (int32_t pi = g.head_pos; pi >= 0 && n_pb < 256u; pi = sht.pbs[static_cast<size_t>(pi)].next) {
+                    local_pbs[n_pb++] = (sht.pbs[static_cast<size_t>(pi)].pb << 1) | flg;
                 }
             }
+            ++mj;
         }
-        st.last_pa = pa;
+        if (n_pb > 1u) std::sort(local_pbs, local_pbs + n_pb);
+        for (uint32_t q = 0; q < n_pb; ++q) {
+            uint32_t raw_pb = local_pbs[q];
+            bool is_codon_t3 = (raw_pb & 1u) != 0;
+            uint32_t pb = raw_pb >> 1;
+            uint32_t qdiag = ((pa + len_b - pb) >> 3) + 2;
+            auto& st = dtbl.get(qdiag);
+            if (pa < st.covered_until) continue;
+
+            uint32_t prev_pa = is_rescue_mode ? st.last_pa : dtbl.best_neighbor_last_pa(qdiag);
+            bool triggered = (prev_pa != 0xFFFFFFFFu && pa >= prev_pa + 3 && pa <= prev_pa + 270);
+
+            if (!triggered && !is_rescue_mode) {
+                uint32_t p_lo_a = (pa > 12) ? (pa - 12) : 0;
+                uint32_t sh = pa - p_lo_a;
+                uint32_t p_lo_b = (pb >= sh) ? (pb - sh) : 0;
+                uint32_t chk_l = std::min({is_codon_t3 ? 38u : 48u, len_a - p_lo_a, len_b - p_lo_b});
+                int32_t req = is_codon_t3 ? 1040 : 1140;
+                uint32_t dm = 0;
+                if (chk_l >= 32 && score_ungapped_hoxd55(ptr_a + p_lo_a, ptr_b + p_lo_b, chk_l, high_gc, dm) >= req) {
+                    triggered = true;
+                }
+            }
+
+            if (triggered) {
+                uint32_t p_lo_a = (pa > 12) ? (pa - 12) : 0;
+                uint32_t sh = pa - p_lo_a;
+                uint32_t p_lo_b = (pb >= sh) ? (pb - sh) : 0;
+                uint32_t chk_l = std::min({44u, len_a - p_lo_a, len_b - p_lo_b});
+                uint32_t dummy_m = 0;
+                if (chk_l >= 22 && score_ungapped_hoxd55(ptr_a + p_lo_a, ptr_b + p_lo_b, chk_l, high_gc, dummy_m) >= 440) {
+                    RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 680, true);
+                    if (h.score >= min_hsp) {
+                        st.covered_until = h.ea;
+                        dtbl.get(qdiag - 1).covered_until = std::max(dtbl.get(qdiag - 1).covered_until, h.ea);
+                        dtbl.get(qdiag + 1).covered_until = std::max(dtbl.get(qdiag + 1).covered_until, h.ea);
+                        hsps.push_back(h);
+                    }
+                }
+            }
+            st.last_pa = pa;
+        }
+        mi = mj;
     }
 
     bool do_recursive_sw = (!is_rescue_mode && !check_n_barrier);
@@ -1399,88 +1514,87 @@ inline void rescue_syntenic_intron_slot(
         direct_banded_local_sw(ptr_a, 0, len_a, ptr_b, 0, len_b, high_gc, 1120, hsps);
     }
 
-    // Unmasked Codon-Wobble (`12 bp`) + CNE (`15 bp`) micro-seed scan (rescues exons flanked by asymmetric CR1 transposon introns!)
-    static thread_local std::vector<uint64_t> ka, kb, hit_pairs;
-    ka.clear(); kb.clear(); hit_pairs.clear();
-
+    // Unmasked Codon-Wobble (`12 bp`) + CNE (`15 bp`) micro-seed scan via O(L) L2SeedHashTable!
     auto is_simple_tandem = [](const uint8_t* s, uint32_t p) -> bool {
         return (s[p] == s[p + 2] && s[p + 1] == s[p + 3] && s[p + 2] == s[p + 4] && s[p + 3] == s[p + 5]) ||
                (s[p] == s[p + 3] && s[p + 1] == s[p + 4] && s[p + 2] == s[p + 5] && s[p + 3] == s[p + 6]);
     };
 
-    auto collect_slot_seeds = [&](const uint8_t* s, uint32_t n, std::vector<uint64_t>& vec) {
-        vec.reserve(n * 2);
-        for (uint32_t p = 0; p + 12 <= n; ++p) {
-            if (p + 7 <= n && is_simple_tandem(s, p)) continue;
-            uint32_t kc = 0;
-            if (seed_codon_t3(s, p, n, kc)) vec.push_back((static_cast<uint64_t>(kc) << 32) | p);
-            if (p + 15 <= n) {
-                uint32_t kr = 0;
-                if (seed_cne_slot15(s, p, n, kr)) vec.push_back((static_cast<uint64_t>(kr) << 32) | p);
-            }
-        }
-        std::sort(vec.begin(), vec.end());
-    };
+    constexpr uint16_t MAX_SLOT_OCC = 10u;
+    auto& sht = tls_seed_hash();
+    sht.reset();
 
-    collect_slot_seeds(ptr_a, len_a, ka);
-    collect_slot_seeds(ptr_b, len_b, kb);
-
-    size_t ia = 0, ib = 0;
-    constexpr size_t MAX_SLOT_OCC = 10;
-    while (ia < ka.size() && ib < kb.size()) {
-        uint32_t key_a = static_cast<uint32_t>(ka[ia] >> 32);
-        uint32_t key_b = static_cast<uint32_t>(kb[ib] >> 32);
-        if (key_a < key_b) { ++ia; continue; }
-        if (key_b < key_a) { ++ib; continue; }
-        size_t ea_idx = ia + 1;
-        while (ea_idx < ka.size() && static_cast<uint32_t>(ka[ea_idx] >> 32) == key_a) ++ea_idx;
-        size_t eb_idx = ib + 1;
-        while (eb_idx < kb.size() && static_cast<uint32_t>(kb[eb_idx] >> 32) == key_b) ++eb_idx;
-        if (ea_idx - ia <= MAX_SLOT_OCC && eb_idx - ib <= MAX_SLOT_OCC) {
-            for (size_t u = ia; u < ea_idx; ++u) {
-                uint64_t pa = ka[u] & 0xFFFFFFFFull;
-                for (size_t v = ib; v < eb_idx; ++v) {
-                    hit_pairs.push_back((pa << 32) | (kb[v] & 0xFFFFFFFFull));
-                }
-            }
+    for (uint32_t p = 0; p + 12 <= len_b; ++p) {
+        if (p + 7 <= len_b && is_simple_tandem(ptr_b, p)) continue;
+        uint32_t kc = 0;
+        if (seed_codon_t3(ptr_b, p, len_b, kc)) sht.insert_b(kc, p, MAX_SLOT_OCC);
+        if (p + 15 <= len_b) {
+            uint32_t kr = 0;
+            if (seed_cne_slot15(ptr_b, p, len_b, kr)) sht.insert_b(kr, p, MAX_SLOT_OCC);
         }
-        ia = ea_idx; ib = eb_idx;
     }
-    std::sort(hit_pairs.begin(), hit_pairs.end());
+    if (!sht.groups.empty()) {
+        for (uint32_t p = 0; p + 12 <= len_a; ++p) {
+            if (p + 7 <= len_a && is_simple_tandem(ptr_a, p)) continue;
+            uint32_t kc = 0;
+            if (seed_codon_t3(ptr_a, p, len_a, kc)) sht.record_a(kc, p, MAX_SLOT_OCC);
+            if (p + 15 <= len_a) {
+                uint32_t kr = 0;
+                if (seed_cne_slot15(ptr_a, p, len_a, kr)) sht.record_a(kr, p, MAX_SLOT_OCC);
+            }
+        }
+    }
 
     auto& dtbl = tls_diag_table();
     uint32_t max_qd = ((len_a + len_b) >> 3) + 12;
     dtbl.reset_for_span(max_qd);
 
-    for (uint64_t hp : hit_pairs) {
-        uint32_t pa = static_cast<uint32_t>(hp >> 32);
-        uint32_t pb = static_cast<uint32_t>(hp);
-        uint32_t qdiag = ((pa + len_b - pb) >> 3) + 2;
-        auto& st = dtbl.get(qdiag);
-        if (pa < st.covered_until) continue;
-
-        uint32_t prev_pa = dtbl.best_neighbor_last_pa(qdiag);
-        bool triggered = (prev_pa != 0xFFFFFFFFu && pa >= prev_pa + 2 && pa <= prev_pa + 180);
-        if (!triggered) {
-            uint32_t sh = std::min({9u, pa, pb});
-            uint32_t pla = pa - sh, plb = pb - sh;
-            uint32_t chk_l = std::min({32u, len_a - pla, len_b - plb});
-            uint32_t dm = 0;
-            if (chk_l >= 24 && score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dm) >= 980) {
-                triggered = true;
+    uint32_t local_pbs[64];
+    size_t mi = 0;
+    while (mi < sht.matched_a.size()) {
+        uint32_t pa = sht.matched_a[mi].pa;
+        size_t mj = mi;
+        uint32_t n_pb = 0;
+        while (mj < sht.matched_a.size() && sht.matched_a[mj].pa == pa) {
+            const auto& g = sht.groups[static_cast<size_t>(sht.matched_a[mj].grp_idx)];
+            if (g.count_a <= MAX_SLOT_OCC) {
+                for (int32_t pi = g.head_pos; pi >= 0 && n_pb < 64u; pi = sht.pbs[static_cast<size_t>(pi)].next) {
+                    local_pbs[n_pb++] = sht.pbs[static_cast<size_t>(pi)].pb;
+                }
             }
+            ++mj;
         }
+        if (n_pb > 1u) std::sort(local_pbs, local_pbs + n_pb);
+        for (uint32_t q = 0; q < n_pb; ++q) {
+            uint32_t pb = local_pbs[q];
+            uint32_t qdiag = ((pa + len_b - pb) >> 3) + 2;
+            auto& st = dtbl.get(qdiag);
+            if (pa < st.covered_until) continue;
 
-        if (triggered) {
-            RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 440, true);
-            if (h.score >= 1120 && h.ea > h.sa + 24 && h.eb > h.sb + 24) {
-                st.covered_until = h.ea;
-                dtbl.get(qdiag - 1).covered_until = std::max(dtbl.get(qdiag - 1).covered_until, h.ea);
-                dtbl.get(qdiag + 1).covered_until = std::max(dtbl.get(qdiag + 1).covered_until, h.ea);
-                hsps.push_back(h);
+            uint32_t prev_pa = dtbl.best_neighbor_last_pa(qdiag);
+            bool triggered = (prev_pa != 0xFFFFFFFFu && pa >= prev_pa + 2 && pa <= prev_pa + 180);
+            if (!triggered) {
+                uint32_t sh = std::min({9u, pa, pb});
+                uint32_t pla = pa - sh, plb = pb - sh;
+                uint32_t chk_l = std::min({32u, len_a - pla, len_b - plb});
+                uint32_t dm = 0;
+                if (chk_l >= 24 && score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dm) >= 980) {
+                    triggered = true;
+                }
             }
+
+            if (triggered) {
+                RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 440, true);
+                if (h.score >= 1120 && h.ea > h.sa + 24 && h.eb > h.sb + 24) {
+                    st.covered_until = h.ea;
+                    dtbl.get(qdiag - 1).covered_until = std::max(dtbl.get(qdiag - 1).covered_until, h.ea);
+                    dtbl.get(qdiag + 1).covered_until = std::max(dtbl.get(qdiag + 1).covered_until, h.ea);
+                    hsps.push_back(h);
+                }
+            }
+            st.last_pa = pa;
         }
-        st.last_pa = pa;
+        mi = mj;
     }
 
     if (hsps.empty()) return;

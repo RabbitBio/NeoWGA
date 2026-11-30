@@ -357,7 +357,26 @@ static int cmd_run(int argc, char** argv) {
 
     auto t_s2b_0 = std::chrono::steady_clock::now();
     double gpu_up_sec = 0.0, gpu_kern_sec = 0.0;
-    auto block_edges = avian::align_all_synteny_blocks(genomes, syn_blocks, div_mat, use_gpu, gpu_up_sec, gpu_kern_sec);
+#ifdef USE_CUDA
+    std::unique_ptr<avian::CudaGenomeContext> shared_gpu_ctx;
+    if (use_gpu) {
+        size_t total_bp_all = 0;
+        for (const auto& g : genomes) total_bp_all += g.total_bp;
+        if (total_bp_all <= 16500000000ull) {
+            shared_gpu_ctx = std::make_unique<avian::CudaGenomeContext>();
+            auto tu0 = std::chrono::steady_clock::now();
+            shared_gpu_ctx->upload_genomes(genomes);
+            auto tu1 = std::chrono::steady_clock::now();
+            gpu_up_sec += std::chrono::duration<double>(tu1 - tu0).count();
+        }
+    }
+    void* gpu_ctx_ptr = shared_gpu_ctx.get();
+#else
+    void* gpu_ctx_ptr = nullptr;
+#endif
+    double gup1 = 0.0;
+    auto block_edges = avian::align_all_synteny_blocks(genomes, syn_blocks, div_mat, use_gpu, gup1, gpu_kern_sec, gpu_ctx_ptr);
+    gpu_up_sec += gup1;
     auto t_s2b_1 = std::chrono::steady_clock::now();
     double block_align_sec = std::chrono::duration<double>(t_s2b_1 - t_s2b_0).count();
     const size_t pass1_blocks = syn_blocks.size();
@@ -384,7 +403,7 @@ static int cmd_run(int argc, char** argv) {
 
             auto t_c2b_0 = std::chrono::steady_clock::now();
             double gup2 = 0.0, gkern2 = 0.0;
-            auto casc_edges = avian::align_all_synteny_blocks(genomes, casc_blocks, div_mat, use_gpu, gup2, gkern2);
+            auto casc_edges = avian::align_all_synteny_blocks(genomes, casc_blocks, div_mat, use_gpu, gup2, gkern2, gpu_ctx_ptr);
             auto t_c2b_1 = std::chrono::steady_clock::now();
             block_align_sec += std::chrono::duration<double>(t_c2b_1 - t_c2b_0).count();
             gpu_up_sec += gup2;
@@ -396,6 +415,9 @@ static int cmd_run(int argc, char** argv) {
             for (auto& ce : casc_edges)  block_edges.push_back(std::move(ce));
         }
     }
+#ifdef USE_CUDA
+    shared_gpu_ctx.reset();
+#endif
     maps = avian::SparseSyntenyGraph{};
     std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>>().swap(exact_cov);
 
