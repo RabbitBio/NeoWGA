@@ -1,0 +1,16 @@
+{
+  "mode": "Route_A_Idea2",
+  "threads": 32,
+  "load_and_softmask_sec": 0.074740,
+  "landmark_sec": 0.211069,
+  "align_sec": 193.827748,
+  "graph_sec": 0.003683,
+  "core_wall_sec": 194.042501,
+  "total_wall_sec": 194.117241,
+  "direct_pairs_computed": 1128,
+  "close_pairs_computed": 195,
+  "distant_pairs_computed": 933,
+  "total_segments": 150809,
+  "tracepoint_bytes": 84122080,
+  "est_paf_bytes": 632196200
+}

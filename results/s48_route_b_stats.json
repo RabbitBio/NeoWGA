@@ -1,0 +1,16 @@
+{
+  "mode": "Route_B_CladeGraph",
+  "threads": 32,
+  "load_and_softmask_sec": 0.075773,
+  "landmark_sec": 1.005306,
+  "align_sec": 2.930601,
+  "graph_sec": 0.082832,
+  "core_wall_sec": 4.018739,
+  "total_wall_sec": 4.094512,
+  "direct_pairs_computed": 234,
+  "close_pairs_computed": 219,
+  "distant_pairs_computed": 15,
+  "total_segments": 179063,
+  "tracepoint_bytes": 9153696,
+  "est_paf_bytes": 524998279
+}

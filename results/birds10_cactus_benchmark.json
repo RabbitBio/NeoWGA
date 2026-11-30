@@ -1,0 +1,1662 @@
+{
+  "hardware": "2x Intel Xeon Platinum 8373C (144T AVX-512) + NVIDIA RTX A6000 (48GB GDDR6)",
+  "idle_gpus_used": [
+    "0",
+    "1",
+    "2",
+    "3"
+  ],
+  "part1a_s1_10sp_ground_truth_vs_cactus": {
+    "AvianWGA_CPU_64T": {
+      "timings_sec": {
+        "prep_cold_fasta_sec": 1.0134,
+        "load_avian2b_sec": 0.0,
+        "stage1_synteny_graph_sec": 0.2002,
+        "stage2a_clade_consensus_sec": 0.0,
+        "stage2b_block_align_sec": 0.5004,
+        "gpu_upload_sec": 0.0,
+        "gpu_kernel_sec": 0.0,
+        "stage3_block_msa_nw_sec": 1.3612,
+        "export_maf_avmsa_sec": 0.0356,
+        "core_wga_msa_sec": 2.0618,
+        "warm_end_to_end_sec": 2.0974,
+        "total_wall_sec": 3.115
+      },
+      "locus_query_ms": 2.474,
+      "maf_size_mb": 32.7571,
+      "avmsa_index_mb": 1.1393,
+      "ground_truth_10sp_accuracy": {
+        "precision_orth_pct": 99.54,
+        "decoy_fdr_pct": 0.6028,
+        "uce_recall_pct": 94.39,
+        "exon_codon_recall_pct": 91.86,
+        "exon_deep_90mya_recall_pct": 89.14,
+        "cnee_close_recall_pct": 93.19,
+        "cnee_inter_order_recall_pct": 89.38,
+        "cnee_deep_90mya_recall_pct": 86.78,
+        "cnee_micro_gc61_recall_pct": 87.34,
+        "cnee_draft_distant_recall_pct": 77.45,
+        "inversion_recall_pct": 77.31,
+        "clade_novel_recall_pct": 90.44
+      }
+    },
+    "AvianWGA_2x_A6000": {
+      "timings_sec": {
+        "prep_cold_fasta_sec": 0.0,
+        "load_avian2b_sec": 0.0854,
+        "stage1_synteny_graph_sec": 0.2037,
+        "stage2a_clade_consensus_sec": 0.0,
+        "stage2b_block_align_sec": 0.455,
+        "gpu_upload_sec": 0.3361,
+        "gpu_kernel_sec": 0.1016,
+        "stage3_block_msa_nw_sec": 1.456,
+        "export_maf_avmsa_sec": 0.0337,
+        "core_wga_msa_sec": 2.1146,
+        "warm_end_to_end_sec": 2.2338,
+        "total_wall_sec": 2.2389
+      },
+      "locus_query_ms": 2.353,
+      "maf_size_mb": 31.0414,
+      "avmsa_index_mb": 0.8593,
+      "ground_truth_10sp_accuracy": {
+        "precision_orth_pct": 99.88,
+        "decoy_fdr_pct": 0.1368,
+        "uce_recall_pct": 95.35,
+        "exon_codon_recall_pct": 93.66,
+        "exon_deep_90mya_recall_pct": 91.43,
+        "cnee_close_recall_pct": 94.81,
+        "cnee_inter_order_recall_pct": 91.74,
+        "cnee_deep_90mya_recall_pct": 90.07,
+        "cnee_micro_gc61_recall_pct": 90.22,
+        "cnee_draft_distant_recall_pct": 79.08,
+        "inversion_recall_pct": 77.93,
+        "clade_novel_recall_pct": 80.47
+      }
+    },
+    "Progressive_Cactus_64T": {
+      "cactus_core_sec": 206.31,
+      "hal2maf_export_sec": 8.998,
+      "total_wall_sec": 215.309,
+      "locus_query_ms": 41.8,
+      "hal_size_mb": 26.3,
+      "maf_size_mb": 44.4,
+      "hal_coverage_table": "Genome, sitesCovered1Times, sitesCovered2Times\nG1_chicken, 1250342, 928\nG2_duck, 1074500, 0\nP1_ostrich, 1009439, 0\nP2_emu, 1008363, 0\nN1c_warbler_draft, 1019114, 0\nN1a_finch, 1023710, 0\nN1b_tit, 1022940, 353\nN3a_hummingbird, 1011090, 0\nN2a_peregrine, 1019074, 0\nN2b_saker, 1018981, 357",
+      "ground_truth_10sp_accuracy": {
+        "precision_orth_pct": 99.82,
+        "decoy_fdr_pct": 0.1273,
+        "uce_recall_pct": 99.88,
+        "exon_codon_recall_pct": 99.56,
+        "exon_deep_90mya_recall_pct": 99.57,
+        "cnee_close_recall_pct": 98.73,
+        "cnee_inter_order_recall_pct": 99.03,
+        "cnee_deep_90mya_recall_pct": 99.15,
+        "cnee_micro_gc61_recall_pct": 98.81,
+        "cnee_draft_distant_recall_pct": 98.72,
+        "inversion_recall_pct": 98.4,
+        "clade_novel_recall_pct": 20.0
+      }
+    }
+  },
+  "part1b_real_10birds_chr28_vs_cactus": {
+    "AvianWGA_CPU_64T": {
+      "timings_sec": {
+        "prep_cold_fasta_sec": 8.0296,
+        "load_avian2b_sec": 0.0,
+        "stage1_synteny_graph_sec": 0.8746,
+        "stage2a_clade_consensus_sec": 0.0,
+        "stage2b_block_align_sec": 3.4254,
+        "gpu_upload_sec": 0.0,
+        "gpu_kernel_sec": 0.0,
+        "stage3_block_msa_nw_sec": 0.9937,
+        "export_maf_avmsa_sec": 0.2941,
+        "core_wga_msa_sec": 5.2938,
+        "warm_end_to_end_sec": 5.5879,
+        "total_wall_sec": 13.6221
+      },
+      "locus_query_ms": 9.381,
+      "msa_summary": {
+        "maf_blocks": 190297,
+        "total_alignment_columns": 34701140,
+        "conserved_columns": 13962961,
+        "ultraconserved_elements_count": 51,
+        "ultraconserved_elements_bp": 11026,
+        "maf_size_mb": 147.3409,
+        "avmsa_index_mb": 21.067
+      },
+      "per_species_coverage": [
+        {
+          "name": "galGal6",
+          "total_bp": 5116882,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4408007,
+          "aligned_mb": 4.408,
+          "aligned_pct": 86.1463
+        },
+        {
+          "name": "melGal5",
+          "total_bp": 14667048,
+          "contigs": 17,
+          "is_draft": true,
+          "aligned_bp": 9594182,
+          "aligned_mb": 9.5942,
+          "aligned_pct": 65.4132
+        },
+        {
+          "name": "anaPla",
+          "total_bp": 8851385,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 2981011,
+          "aligned_mb": 2.981,
+          "aligned_pct": 33.6785
+        },
+        {
+          "name": "strCam",
+          "total_bp": 8032460,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 6296399,
+          "aligned_mb": 6.2964,
+          "aligned_pct": 78.3869
+        },
+        {
+          "name": "colLiv",
+          "total_bp": 16559212,
+          "contigs": 2,
+          "is_draft": false,
+          "aligned_bp": 11139928,
+          "aligned_mb": 11.1399,
+          "aligned_pct": 67.2733
+        },
+        {
+          "name": "calAnn",
+          "total_bp": 5713987,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 3928132,
+          "aligned_mb": 3.9281,
+          "aligned_pct": 68.7459
+        },
+        {
+          "name": "aquChr",
+          "total_bp": 11729522,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 2457662,
+          "aligned_mb": 2.4577,
+          "aligned_pct": 20.9528
+        },
+        {
+          "name": "falPer",
+          "total_bp": 9868967,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4465511,
+          "aligned_mb": 4.4655,
+          "aligned_pct": 45.248
+        },
+        {
+          "name": "taeGut",
+          "total_bp": 6367150,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4812541,
+          "aligned_mb": 4.8125,
+          "aligned_pct": 75.5839
+        },
+        {
+          "name": "geoFor",
+          "total_bp": 13214075,
+          "contigs": 4,
+          "is_draft": true,
+          "aligned_bp": 7200008,
+          "aligned_mb": 7.2,
+          "aligned_pct": 54.4874
+        }
+      ],
+      "reference_k_way_depth_mb": {
+        "ge_1_species_mb": 5.1169,
+        "ge_2_species_mb": 4.408,
+        "ge_3_species_mb": 4.0851,
+        "ge_4_species_mb": 3.6504,
+        "ge_5_species_mb": 3.0668,
+        "ge_6_species_mb": 2.2993,
+        "ge_7_species_mb": 1.3776,
+        "ge_8_species_mb": 0.5269,
+        "ge_9_species_mb": 0.0605,
+        "ge_10_species_mb": 0.0003
+      }
+    },
+    "AvianWGA_1x_A6000": {
+      "timings_sec": {
+        "prep_cold_fasta_sec": 0.0,
+        "load_avian2b_sec": 0.3848,
+        "stage1_synteny_graph_sec": 0.8872,
+        "stage2a_clade_consensus_sec": 0.0,
+        "stage2b_block_align_sec": 1.4331,
+        "gpu_upload_sec": 0.3516,
+        "gpu_kernel_sec": 1.0142,
+        "stage3_block_msa_nw_sec": 0.6931,
+        "export_maf_avmsa_sec": 0.1821,
+        "core_wga_msa_sec": 3.0134,
+        "warm_end_to_end_sec": 3.5803,
+        "total_wall_sec": 3.5859
+      },
+      "locus_query_ms": 6.964,
+      "msa_summary": {
+        "maf_blocks": 138858,
+        "total_alignment_columns": 21284814,
+        "conserved_columns": 11057770,
+        "ultraconserved_elements_count": 110,
+        "ultraconserved_elements_bp": 27540,
+        "maf_size_mb": 87.2974,
+        "avmsa_index_mb": 13.7435
+      },
+      "per_species_coverage": [
+        {
+          "name": "galGal6",
+          "total_bp": 5116882,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4226682,
+          "aligned_mb": 4.2267,
+          "aligned_pct": 82.6027
+        },
+        {
+          "name": "melGal5",
+          "total_bp": 14667048,
+          "contigs": 17,
+          "is_draft": true,
+          "aligned_bp": 6051452,
+          "aligned_mb": 6.0515,
+          "aligned_pct": 41.2588
+        },
+        {
+          "name": "anaPla",
+          "total_bp": 8851385,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 2851857,
+          "aligned_mb": 2.8519,
+          "aligned_pct": 32.2193
+        },
+        {
+          "name": "strCam",
+          "total_bp": 8032460,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 5369520,
+          "aligned_mb": 5.3695,
+          "aligned_pct": 66.8478
+        },
+        {
+          "name": "colLiv",
+          "total_bp": 16559212,
+          "contigs": 2,
+          "is_draft": false,
+          "aligned_bp": 6969704,
+          "aligned_mb": 6.9697,
+          "aligned_pct": 42.0896
+        },
+        {
+          "name": "calAnn",
+          "total_bp": 5713987,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 3527273,
+          "aligned_mb": 3.5273,
+          "aligned_pct": 61.7305
+        },
+        {
+          "name": "aquChr",
+          "total_bp": 11729522,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 983073,
+          "aligned_mb": 0.9831,
+          "aligned_pct": 8.3812
+        },
+        {
+          "name": "falPer",
+          "total_bp": 9868967,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 2117992,
+          "aligned_mb": 2.118,
+          "aligned_pct": 21.4611
+        },
+        {
+          "name": "taeGut",
+          "total_bp": 6367150,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4163130,
+          "aligned_mb": 4.1631,
+          "aligned_pct": 65.3845
+        },
+        {
+          "name": "geoFor",
+          "total_bp": 13214075,
+          "contigs": 4,
+          "is_draft": true,
+          "aligned_bp": 4393887,
+          "aligned_mb": 4.3939,
+          "aligned_pct": 33.2516
+        }
+      ],
+      "reference_k_way_depth_mb": {
+        "ge_1_species_mb": 5.1169,
+        "ge_2_species_mb": 4.2267,
+        "ge_3_species_mb": 3.6733,
+        "ge_4_species_mb": 3.0607,
+        "ge_5_species_mb": 2.3924,
+        "ge_6_species_mb": 1.6444,
+        "ge_7_species_mb": 0.8922,
+        "ge_8_species_mb": 0.2927,
+        "ge_9_species_mb": 0.0098,
+        "ge_10_species_mb": 0.0
+      }
+    },
+    "AvianWGA_2x_A6000": {
+      "timings_sec": {
+        "prep_cold_fasta_sec": 0.0,
+        "load_avian2b_sec": 0.3882,
+        "stage1_synteny_graph_sec": 0.8749,
+        "stage2a_clade_consensus_sec": 0.0,
+        "stage2b_block_align_sec": 1.0418,
+        "gpu_upload_sec": 0.4145,
+        "gpu_kernel_sec": 0.5574,
+        "stage3_block_msa_nw_sec": 0.6671,
+        "export_maf_avmsa_sec": 0.1794,
+        "core_wga_msa_sec": 2.5838,
+        "warm_end_to_end_sec": 3.1515,
+        "total_wall_sec": 3.1571
+      },
+      "locus_query_ms": 7.208,
+      "msa_summary": {
+        "maf_blocks": 138981,
+        "total_alignment_columns": 21281079,
+        "conserved_columns": 11054350,
+        "ultraconserved_elements_count": 102,
+        "ultraconserved_elements_bp": 24766,
+        "maf_size_mb": 87.331,
+        "avmsa_index_mb": 13.7617
+      },
+      "per_species_coverage": [
+        {
+          "name": "galGal6",
+          "total_bp": 5116882,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4227427,
+          "aligned_mb": 4.2274,
+          "aligned_pct": 82.6172
+        },
+        {
+          "name": "melGal5",
+          "total_bp": 14667048,
+          "contigs": 17,
+          "is_draft": true,
+          "aligned_bp": 6041384,
+          "aligned_mb": 6.0414,
+          "aligned_pct": 41.1902
+        },
+        {
+          "name": "anaPla",
+          "total_bp": 8851385,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 2853378,
+          "aligned_mb": 2.8534,
+          "aligned_pct": 32.2365
+        },
+        {
+          "name": "strCam",
+          "total_bp": 8032460,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 5371390,
+          "aligned_mb": 5.3714,
+          "aligned_pct": 66.871
+        },
+        {
+          "name": "colLiv",
+          "total_bp": 16559212,
+          "contigs": 2,
+          "is_draft": false,
+          "aligned_bp": 6966317,
+          "aligned_mb": 6.9663,
+          "aligned_pct": 42.0691
+        },
+        {
+          "name": "calAnn",
+          "total_bp": 5713987,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 3526455,
+          "aligned_mb": 3.5265,
+          "aligned_pct": 61.7162
+        },
+        {
+          "name": "aquChr",
+          "total_bp": 11729522,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 982268,
+          "aligned_mb": 0.9823,
+          "aligned_pct": 8.3743
+        },
+        {
+          "name": "falPer",
+          "total_bp": 9868967,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 2119838,
+          "aligned_mb": 2.1198,
+          "aligned_pct": 21.4798
+        },
+        {
+          "name": "taeGut",
+          "total_bp": 6367150,
+          "contigs": 1,
+          "is_draft": false,
+          "aligned_bp": 4156342,
+          "aligned_mb": 4.1563,
+          "aligned_pct": 65.2779
+        },
+        {
+          "name": "geoFor",
+          "total_bp": 13214075,
+          "contigs": 4,
+          "is_draft": true,
+          "aligned_bp": 4398574,
+          "aligned_mb": 4.3986,
+          "aligned_pct": 33.287
+        }
+      ],
+      "reference_k_way_depth_mb": {
+        "ge_1_species_mb": 5.1169,
+        "ge_2_species_mb": 4.2274,
+        "ge_3_species_mb": 3.6724,
+        "ge_4_species_mb": 3.0629,
+        "ge_5_species_mb": 2.3933,
+        "ge_6_species_mb": 1.6465,
+        "ge_7_species_mb": 0.8897,
+        "ge_8_species_mb": 0.2938,
+        "ge_9_species_mb": 0.0105,
+        "ge_10_species_mb": 0.0
+      }
+    },
+    "Progressive_Cactus_64T": {
+      "cactus_core_sec": 645.305,
+      "hal2maf_export_sec": 33.235,
+      "total_wall_sec": 678.54,
+      "locus_query_ms": 8.21,
+      "hal_size_mb": 74.31,
+      "maf_size_mb": 80.26,
+      "hal_coverage_table": "Genome, sitesCovered1Times, sitesCovered2Times\ngalGal6, 5116882, 7354\nmelGal5, 4233868, 9652\nanaPla, 3933889, 0\nstrCam, 3610507, 3671\ncolLiv, 2695276, 729\ncalAnn, 2995050, 11184\naquChr, 2497, 0\nfalPer, 1030, 0\ntaeGut, 1234183, 21\ngeoFor, 1233586, 21",
+      "maf_blocks": 202650,
+      "total_alignment_columns": 0,
+      "per_species_coverage": {
+        "galGal6": {
+          "total_bp": 5116882,
+          "aligned_mb": 5.117,
+          "aligned_pct": 100.0
+        },
+        "melGal5": {
+          "total_bp": 14667048,
+          "aligned_mb": 4.234,
+          "aligned_pct": 28.87
+        },
+        "anaPla": {
+          "total_bp": 8851385,
+          "aligned_mb": 3.934,
+          "aligned_pct": 44.44
+        },
+        "strCam": {
+          "total_bp": 8032460,
+          "aligned_mb": 3.611,
+          "aligned_pct": 44.95
+        },
+        "colLiv": {
+          "total_bp": 16559212,
+          "aligned_mb": 2.695,
+          "aligned_pct": 16.28
+        },
+        "calAnn": {
+          "total_bp": 5713987,
+          "aligned_mb": 2.995,
+          "aligned_pct": 52.42
+        },
+        "aquChr": {
+          "total_bp": 11729522,
+          "aligned_mb": 0.002,
+          "aligned_pct": 0.02
+        },
+        "falPer": {
+          "total_bp": 9868967,
+          "aligned_mb": 0.001,
+          "aligned_pct": 0.01
+        },
+        "taeGut": {
+          "total_bp": 6367150,
+          "aligned_mb": 1.234,
+          "aligned_pct": 19.38
+        },
+        "geoFor": {
+          "total_bp": 13214075,
+          "aligned_mb": 1.234,
+          "aligned_pct": 9.34
+        }
+      }
+    }
+  },
+  "part2_full_10birds_11_3gb_wga": {
+    "stage0_avian2b_prep": {
+      "galGal6": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 607.78
+      },
+      "melGal5": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 648.82
+      },
+      "anaPla": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 710.96
+      },
+      "strCam": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 821.23
+      },
+      "colLiv": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 746.17
+      },
+      "calAnn": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 606.69
+      },
+      "aquChr": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 708.85
+      },
+      "falPer": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 746.1
+      },
+      "taeGut": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 648.85
+      },
+      "geoFor": {
+        "prep_sec": 0.0,
+        "avian2b_mb": 610.09
+      }
+    },
+    "stage0_wall_sec": 0.0,
+    "maf_strict_validation_5000_blocks": {
+      "checked_blocks": 5000,
+      "checked_rows": 15555,
+      "minus_strand_rows": 4134,
+      "coordinate_or_base_mismatches": 0,
+      "sample_locus": "galGal6:chr1:16898-17083"
+    },
+    "sample_10bird_maf_snippet": "##maf version=1 scoring=AvianWGA_LocusSlice\n\na score=16610\ns galGal6.chr1\t9999942\t61\t+\t197608386\t------TACATG--AATATAAAGCTTACATT-----ATAAACA-TACATAATTTTT-TG-CAGTTGCCAGCAGAATA\ns melGal5.chr1\t15765471\t60\t+\t190651702\tC-----CACATG--AATATAAAGCTTACATT-----ATAAATG-TATGCAACAGTT-TA-CAGTTACCAGCATA--A\ns anaPla.NC_092587.1\t5664329\t60\t-\t207482046\t------AA------GAGATGCAGATTGCTTTTTCTGTTGTACC-TGTTTAAATATT-C--TAGTT-CCTGTAAAGTA\ns calAnn.NC_044244.1\t27110800\t61\t-\t197551010\t------TAAATGTAAACATACAG--TACATT-----TTAAAGA-CAGATCGTTCTT-GC-CACGTGAAGGCCAAGTT\ns falPer.NC_073722.1\t51299398\t63\t+\t127338073\tAATTCTCACTGG--AGTAT-----TTCCATT-----ATAAACACCTCACTGTTTTTATGACAATCTCCTCAAGA--C\n\na score=9220\ns galGal6.chr1\t10000074\t39\t+\t197608386\tTGGT-GTCTCT--TTTCA--AACAGAGAAGGCATTCTGCTAG---------TA\ns melGal5.chr1\t15765600\t39\t+\t190651702\t----------T--TTTCA--AACAGAGAAGGCATTCTGCTAGTAGAGCCACTA\ns aquChr.NC_044017.1\t5820448\t37\t+\t34337559\tTGGT-G-CTCA--CCTGA--GATGCTGAAGACCCACAG-AGG---------CA\ns falPer.NC_073722.1\t51287473\t39\t+\t127338073\tTTTTCAGCCCTAACTTCAGTAACAGGGAATGTAT----CTA----------TA\n\na score=29050\ns galGal6.chr1\t10000113\t109\t+\t197608386\tGAGCCACTACC---ATGAACATGTC----TGCTCCAAAAG---GACAT-CAATTTTACATTG-----ATGG---------------TCACACTAATTTTAATTCC-------TTTGACATCAGTGGAAAGAGATAGGTACTTCTGGA------------------\ns melGal5.chr1\t15765639\t104\t+\t190651702\t---------CC---ATGAGCATGTC----TGCTGTGAAAG---GAC--------TTA------------AG---------------TCACATTAATTCTACCTCC-------TTTGACATCAGTGAAAAGAAATAGGTACTTCTGGAATGTATTATTTTGACCCT",
+    "runs": {
+      "AvianWGA_CPU_64T": {
+        "software": "AvianWGA_v1.0",
+        "backend": "CPU_AVX512",
+        "threads": 64,
+        "num_species": 10,
+        "total_input_bp": 12044707597,
+        "synteny_blocks": 692241,
+        "clades_boosted": 3,
+        "timings_sec": {
+          "prep_cold_fasta_sec": 0.0,
+          "load_avian2b_sec": 21.2098,
+          "stage1_synteny_graph_sec": 6.1819,
+          "stage2a_clade_consensus_sec": 0.0,
+          "stage2b_block_align_sec": 512.656,
+          "gpu_upload_sec": 0.0,
+          "gpu_kernel_sec": 0.0,
+          "stage3_block_msa_nw_sec": 146.6155,
+          "export_maf_avmsa_sec": 87.8213,
+          "core_wga_msa_sec": 665.4534,
+          "warm_end_to_end_sec": 774.4845,
+          "total_wall_sec": 774.6934
+        },
+        "msa_summary": {
+          "maf_blocks": 36922066,
+          "total_alignment_columns": 7241230280,
+          "conserved_columns": 3257128070,
+          "ultraconserved_elements_count": 10266,
+          "ultraconserved_elements_bp": 2773011,
+          "maf_size_mb": 33368.3141,
+          "avmsa_index_mb": 4673.1372
+        },
+        "per_species_coverage": [
+          {
+            "name": "galGal6",
+            "total_bp": 1065365425,
+            "contigs": 464,
+            "is_draft": false,
+            "aligned_bp": 877921236,
+            "aligned_mb": 877.9212,
+            "aligned_pct": 82.4056
+          },
+          {
+            "name": "melGal5",
+            "total_bp": 1128339136,
+            "contigs": 231286,
+            "is_draft": true,
+            "aligned_bp": 547689064,
+            "aligned_mb": 547.6891,
+            "aligned_pct": 48.5394
+          },
+          {
+            "name": "anaPla",
+            "total_bp": 1261986430,
+            "contigs": 42,
+            "is_draft": false,
+            "aligned_bp": 978225690,
+            "aligned_mb": 978.2257,
+            "aligned_pct": 77.5148
+          },
+          {
+            "name": "strCam",
+            "total_bp": 1452018929,
+            "contigs": 262,
+            "is_draft": false,
+            "aligned_bp": 1070718358,
+            "aligned_mb": 1070.7184,
+            "aligned_pct": 73.74
+          },
+          {
+            "name": "colLiv",
+            "total_bp": 1325566026,
+            "contigs": 869,
+            "is_draft": false,
+            "aligned_bp": 1028649950,
+            "aligned_mb": 1028.6499,
+            "aligned_pct": 77.6008
+          },
+          {
+            "name": "calAnn",
+            "total_bp": 1059687259,
+            "contigs": 159,
+            "is_draft": false,
+            "aligned_bp": 927823687,
+            "aligned_mb": 927.8237,
+            "aligned_pct": 87.5564
+          },
+          {
+            "name": "aquChr",
+            "total_bp": 1233704830,
+            "contigs": 144,
+            "is_draft": false,
+            "aligned_bp": 980728309,
+            "aligned_mb": 980.7283,
+            "aligned_pct": 79.4946
+          },
+          {
+            "name": "falPer",
+            "total_bp": 1311598859,
+            "contigs": 125,
+            "is_draft": false,
+            "aligned_bp": 1057916701,
+            "aligned_mb": 1057.9167,
+            "aligned_pct": 80.6586
+          },
+          {
+            "name": "taeGut",
+            "total_bp": 1141148522,
+            "contigs": 41,
+            "is_draft": false,
+            "aligned_bp": 963368501,
+            "aligned_mb": 963.3685,
+            "aligned_pct": 84.421
+          },
+          {
+            "name": "geoFor",
+            "total_bp": 1065292181,
+            "contigs": 27239,
+            "is_draft": true,
+            "aligned_bp": 957389742,
+            "aligned_mb": 957.3897,
+            "aligned_pct": 89.8711
+          }
+        ],
+        "reference_k_way_depth_mb": {
+          "ge_1_species_mb": 1065.3654,
+          "ge_2_species_mb": 877.9212,
+          "ge_3_species_mb": 758.6966,
+          "ge_4_species_mb": 610.6234,
+          "ge_5_species_mb": 458.8701,
+          "ge_6_species_mb": 319.1883,
+          "ge_7_species_mb": 201.1573,
+          "ge_8_species_mb": 109.6222,
+          "ge_9_species_mb": 46.425,
+          "ge_10_species_mb": 11.4842
+        },
+        "divergence_matrix": [
+          [
+            0.0,
+            0.0853,
+            0.1618,
+            0.193,
+            0.184,
+            0.1895,
+            0.1712,
+            0.1797,
+            0.1953,
+            0.1935
+          ],
+          [
+            0.0853,
+            0.0,
+            0.165,
+            0.1948,
+            0.1862,
+            0.1918,
+            0.1742,
+            0.1821,
+            0.1973,
+            0.1949
+          ],
+          [
+            0.1618,
+            0.165,
+            0.0,
+            0.1823,
+            0.1725,
+            0.1807,
+            0.1558,
+            0.1669,
+            0.1862,
+            0.1843
+          ],
+          [
+            0.193,
+            0.1948,
+            0.1823,
+            0.0,
+            0.1863,
+            0.1933,
+            0.1699,
+            0.1801,
+            0.198,
+            0.1973
+          ],
+          [
+            0.184,
+            0.1862,
+            0.1725,
+            0.1863,
+            0.0,
+            0.1677,
+            0.1303,
+            0.1477,
+            0.1746,
+            0.1723
+          ],
+          [
+            0.1895,
+            0.1918,
+            0.1807,
+            0.1933,
+            0.1677,
+            0.0,
+            0.1489,
+            0.1619,
+            0.1814,
+            0.1792
+          ],
+          [
+            0.1712,
+            0.1742,
+            0.1558,
+            0.1699,
+            0.1303,
+            0.1489,
+            0.0,
+            0.1141,
+            0.1574,
+            0.1536
+          ],
+          [
+            0.1797,
+            0.1821,
+            0.1669,
+            0.1801,
+            0.1477,
+            0.1619,
+            0.1141,
+            0.0,
+            0.1678,
+            0.165
+          ],
+          [
+            0.1953,
+            0.1973,
+            0.1862,
+            0.198,
+            0.1746,
+            0.1814,
+            0.1574,
+            0.1678,
+            0.0,
+            0.0851
+          ],
+          [
+            0.1935,
+            0.1949,
+            0.1843,
+            0.1973,
+            0.1723,
+            0.1792,
+            0.1536,
+            0.165,
+            0.0851,
+            0.0
+          ]
+        ],
+        "random_locus_query_ms": {
+          "galGal6:chr1:10000000-10002000": 1643.013,
+          "galGal6:chrZ:20000000-20002000": 1685.418,
+          "galGal6:chr28:1000000-1002000": 1574.864
+        }
+      },
+      "AvianWGA_1x_A6000": {
+        "software": "AvianWGA_v1.0",
+        "backend": "CUDA_MultiGPU",
+        "threads": 64,
+        "num_species": 10,
+        "total_input_bp": 12044707597,
+        "synteny_blocks": 692241,
+        "clades_boosted": 3,
+        "timings_sec": {
+          "prep_cold_fasta_sec": 0.0,
+          "load_avian2b_sec": 21.4513,
+          "stage1_synteny_graph_sec": 6.3286,
+          "stage2a_clade_consensus_sec": 0.0,
+          "stage2b_block_align_sec": 223.1029,
+          "gpu_upload_sec": 8.0544,
+          "gpu_kernel_sec": 210.3198,
+          "stage3_block_msa_nw_sec": 24.4501,
+          "export_maf_avmsa_sec": 16.3841,
+          "core_wga_msa_sec": 253.8815,
+          "warm_end_to_end_sec": 291.7169,
+          "total_wall_sec": 291.9338
+        },
+        "msa_summary": {
+          "maf_blocks": 6522110,
+          "total_alignment_columns": 961540344,
+          "conserved_columns": 542445824,
+          "ultraconserved_elements_count": 21210,
+          "ultraconserved_elements_bp": 5009732,
+          "maf_size_mb": 5145.3944,
+          "avmsa_index_mb": 862.6661
+        },
+        "per_species_coverage": [
+          {
+            "name": "galGal6",
+            "total_bp": 1065365425,
+            "contigs": 464,
+            "is_draft": false,
+            "aligned_bp": 811868405,
+            "aligned_mb": 811.8684,
+            "aligned_pct": 76.2056
+          },
+          {
+            "name": "melGal5",
+            "total_bp": 1128339136,
+            "contigs": 231286,
+            "is_draft": true,
+            "aligned_bp": 593313318,
+            "aligned_mb": 593.3133,
+            "aligned_pct": 52.5829
+          },
+          {
+            "name": "anaPla",
+            "total_bp": 1261986430,
+            "contigs": 42,
+            "is_draft": false,
+            "aligned_bp": 281948444,
+            "aligned_mb": 281.9484,
+            "aligned_pct": 22.3416
+          },
+          {
+            "name": "strCam",
+            "total_bp": 1452018929,
+            "contigs": 262,
+            "is_draft": false,
+            "aligned_bp": 182892164,
+            "aligned_mb": 182.8922,
+            "aligned_pct": 12.5957
+          },
+          {
+            "name": "colLiv",
+            "total_bp": 1325566026,
+            "contigs": 869,
+            "is_draft": false,
+            "aligned_bp": 200918042,
+            "aligned_mb": 200.918,
+            "aligned_pct": 15.1572
+          },
+          {
+            "name": "calAnn",
+            "total_bp": 1059687259,
+            "contigs": 159,
+            "is_draft": false,
+            "aligned_bp": 174049094,
+            "aligned_mb": 174.0491,
+            "aligned_pct": 16.4246
+          },
+          {
+            "name": "aquChr",
+            "total_bp": 1233704830,
+            "contigs": 144,
+            "is_draft": false,
+            "aligned_bp": 253544207,
+            "aligned_mb": 253.5442,
+            "aligned_pct": 20.5514
+          },
+          {
+            "name": "falPer",
+            "total_bp": 1311598859,
+            "contigs": 125,
+            "is_draft": false,
+            "aligned_bp": 220435429,
+            "aligned_mb": 220.4354,
+            "aligned_pct": 16.8066
+          },
+          {
+            "name": "taeGut",
+            "total_bp": 1141148522,
+            "contigs": 41,
+            "is_draft": false,
+            "aligned_bp": 163925140,
+            "aligned_mb": 163.9251,
+            "aligned_pct": 14.3649
+          },
+          {
+            "name": "geoFor",
+            "total_bp": 1065292181,
+            "contigs": 27239,
+            "is_draft": true,
+            "aligned_bp": 162207724,
+            "aligned_mb": 162.2077,
+            "aligned_pct": 15.2266
+          }
+        ],
+        "reference_k_way_depth_mb": {
+          "ge_1_species_mb": 1065.3654,
+          "ge_2_species_mb": 811.8684,
+          "ge_3_species_mb": 582.8293,
+          "ge_4_species_mb": 391.0413,
+          "ge_5_species_mb": 253.3876,
+          "ge_6_species_mb": 156.658,
+          "ge_7_species_mb": 88.9584,
+          "ge_8_species_mb": 43.2433,
+          "ge_9_species_mb": 15.8181,
+          "ge_10_species_mb": 3.0707
+        },
+        "divergence_matrix": [
+          [
+            0.0,
+            0.0853,
+            0.1618,
+            0.193,
+            0.184,
+            0.1895,
+            0.1712,
+            0.1797,
+            0.1953,
+            0.1935
+          ],
+          [
+            0.0853,
+            0.0,
+            0.165,
+            0.1948,
+            0.1862,
+            0.1918,
+            0.1742,
+            0.1821,
+            0.1973,
+            0.1949
+          ],
+          [
+            0.1618,
+            0.165,
+            0.0,
+            0.1823,
+            0.1725,
+            0.1807,
+            0.1558,
+            0.1669,
+            0.1862,
+            0.1843
+          ],
+          [
+            0.193,
+            0.1948,
+            0.1823,
+            0.0,
+            0.1863,
+            0.1933,
+            0.1699,
+            0.1801,
+            0.198,
+            0.1973
+          ],
+          [
+            0.184,
+            0.1862,
+            0.1725,
+            0.1863,
+            0.0,
+            0.1677,
+            0.1303,
+            0.1477,
+            0.1746,
+            0.1723
+          ],
+          [
+            0.1895,
+            0.1918,
+            0.1807,
+            0.1933,
+            0.1677,
+            0.0,
+            0.1489,
+            0.1619,
+            0.1814,
+            0.1792
+          ],
+          [
+            0.1712,
+            0.1742,
+            0.1558,
+            0.1699,
+            0.1303,
+            0.1489,
+            0.0,
+            0.1141,
+            0.1574,
+            0.1536
+          ],
+          [
+            0.1797,
+            0.1821,
+            0.1669,
+            0.1801,
+            0.1477,
+            0.1619,
+            0.1141,
+            0.0,
+            0.1678,
+            0.165
+          ],
+          [
+            0.1953,
+            0.1973,
+            0.1862,
+            0.198,
+            0.1746,
+            0.1814,
+            0.1574,
+            0.1678,
+            0.0,
+            0.0851
+          ],
+          [
+            0.1935,
+            0.1949,
+            0.1843,
+            0.1973,
+            0.1723,
+            0.1792,
+            0.1536,
+            0.165,
+            0.0851,
+            0.0
+          ]
+        ],
+        "random_locus_query_ms": {
+          "galGal6:chr1:10000000-10002000": 325.456,
+          "galGal6:chrZ:20000000-20002000": 340.147,
+          "galGal6:chr28:1000000-1002000": 322.74
+        }
+      },
+      "AvianWGA_2x_A6000": {
+        "software": "AvianWGA_v1.0",
+        "backend": "CUDA_MultiGPU",
+        "threads": 64,
+        "num_species": 10,
+        "total_input_bp": 12044707597,
+        "synteny_blocks": 692241,
+        "clades_boosted": 3,
+        "timings_sec": {
+          "prep_cold_fasta_sec": 0.0,
+          "load_avian2b_sec": 21.3381,
+          "stage1_synteny_graph_sec": 6.3296,
+          "stage2a_clade_consensus_sec": 0.0,
+          "stage2b_block_align_sec": 135.939,
+          "gpu_upload_sec": 8.8287,
+          "gpu_kernel_sec": 115.6799,
+          "stage3_block_msa_nw_sec": 64.5344,
+          "export_maf_avmsa_sec": 36.6717,
+          "core_wga_msa_sec": 206.8031,
+          "warm_end_to_end_sec": 264.8129,
+          "total_wall_sec": 265.0289
+        },
+        "msa_summary": {
+          "maf_blocks": 21066326,
+          "total_alignment_columns": 3324202255,
+          "conserved_columns": 1849667211,
+          "ultraconserved_elements_count": 23224,
+          "ultraconserved_elements_bp": 5599567,
+          "maf_size_mb": 14464.1616,
+          "avmsa_index_mb": 2272.7111
+        },
+        "per_species_coverage": [
+          {
+            "name": "galGal6",
+            "total_bp": 1065365425,
+            "contigs": 464,
+            "is_draft": false,
+            "aligned_bp": 811827572,
+            "aligned_mb": 811.8276,
+            "aligned_pct": 76.2018
+          },
+          {
+            "name": "melGal5",
+            "total_bp": 1128339136,
+            "contigs": 231286,
+            "is_draft": true,
+            "aligned_bp": 593254200,
+            "aligned_mb": 593.2542,
+            "aligned_pct": 52.5776
+          },
+          {
+            "name": "anaPla",
+            "total_bp": 1261986430,
+            "contigs": 42,
+            "is_draft": false,
+            "aligned_bp": 534529211,
+            "aligned_mb": 534.5292,
+            "aligned_pct": 42.3562
+          },
+          {
+            "name": "strCam",
+            "total_bp": 1452018929,
+            "contigs": 262,
+            "is_draft": false,
+            "aligned_bp": 818564100,
+            "aligned_mb": 818.5641,
+            "aligned_pct": 56.3742
+          },
+          {
+            "name": "colLiv",
+            "total_bp": 1325566026,
+            "contigs": 869,
+            "is_draft": false,
+            "aligned_bp": 924410870,
+            "aligned_mb": 924.4109,
+            "aligned_pct": 69.7371
+          },
+          {
+            "name": "calAnn",
+            "total_bp": 1059687259,
+            "contigs": 159,
+            "is_draft": false,
+            "aligned_bp": 583431341,
+            "aligned_mb": 583.4313,
+            "aligned_pct": 55.0569
+          },
+          {
+            "name": "aquChr",
+            "total_bp": 1233704830,
+            "contigs": 144,
+            "is_draft": false,
+            "aligned_bp": 819872834,
+            "aligned_mb": 819.8728,
+            "aligned_pct": 66.4562
+          },
+          {
+            "name": "falPer",
+            "total_bp": 1311598859,
+            "contigs": 125,
+            "is_draft": false,
+            "aligned_bp": 737447346,
+            "aligned_mb": 737.4473,
+            "aligned_pct": 56.2251
+          },
+          {
+            "name": "taeGut",
+            "total_bp": 1141148522,
+            "contigs": 41,
+            "is_draft": false,
+            "aligned_bp": 509858848,
+            "aligned_mb": 509.8588,
+            "aligned_pct": 44.6794
+          },
+          {
+            "name": "geoFor",
+            "total_bp": 1065292181,
+            "contigs": 27239,
+            "is_draft": true,
+            "aligned_bp": 502893228,
+            "aligned_mb": 502.8932,
+            "aligned_pct": 47.2071
+          }
+        ],
+        "reference_k_way_depth_mb": {
+          "ge_1_species_mb": 1065.3654,
+          "ge_2_species_mb": 811.8276,
+          "ge_3_species_mb": 582.7529,
+          "ge_4_species_mb": 391.0262,
+          "ge_5_species_mb": 253.3922,
+          "ge_6_species_mb": 156.7139,
+          "ge_7_species_mb": 88.9469,
+          "ge_8_species_mb": 43.1846,
+          "ge_9_species_mb": 15.8386,
+          "ge_10_species_mb": 3.064
+        },
+        "divergence_matrix": [
+          [
+            0.0,
+            0.0853,
+            0.1618,
+            0.193,
+            0.184,
+            0.1895,
+            0.1712,
+            0.1797,
+            0.1953,
+            0.1935
+          ],
+          [
+            0.0853,
+            0.0,
+            0.165,
+            0.1948,
+            0.1862,
+            0.1918,
+            0.1742,
+            0.1821,
+            0.1973,
+            0.1949
+          ],
+          [
+            0.1618,
+            0.165,
+            0.0,
+            0.1823,
+            0.1725,
+            0.1807,
+            0.1558,
+            0.1669,
+            0.1862,
+            0.1843
+          ],
+          [
+            0.193,
+            0.1948,
+            0.1823,
+            0.0,
+            0.1863,
+            0.1933,
+            0.1699,
+            0.1801,
+            0.198,
+            0.1973
+          ],
+          [
+            0.184,
+            0.1862,
+            0.1725,
+            0.1863,
+            0.0,
+            0.1677,
+            0.1303,
+            0.1477,
+            0.1746,
+            0.1723
+          ],
+          [
+            0.1895,
+            0.1918,
+            0.1807,
+            0.1933,
+            0.1677,
+            0.0,
+            0.1489,
+            0.1619,
+            0.1814,
+            0.1792
+          ],
+          [
+            0.1712,
+            0.1742,
+            0.1558,
+            0.1699,
+            0.1303,
+            0.1489,
+            0.0,
+            0.1141,
+            0.1574,
+            0.1536
+          ],
+          [
+            0.1797,
+            0.1821,
+            0.1669,
+            0.1801,
+            0.1477,
+            0.1619,
+            0.1141,
+            0.0,
+            0.1678,
+            0.165
+          ],
+          [
+            0.1953,
+            0.1973,
+            0.1862,
+            0.198,
+            0.1746,
+            0.1814,
+            0.1574,
+            0.1678,
+            0.0,
+            0.0851
+          ],
+          [
+            0.1935,
+            0.1949,
+            0.1843,
+            0.1973,
+            0.1723,
+            0.1792,
+            0.1536,
+            0.165,
+            0.0851,
+            0.0
+          ]
+        ],
+        "random_locus_query_ms": {
+          "galGal6:chr1:10000000-10002000": 726.611,
+          "galGal6:chrZ:20000000-20002000": 776.929,
+          "galGal6:chr28:1000000-1002000": 716.405
+        }
+      },
+      "AvianWGA_3x_A6000": {
+        "software": "AvianWGA_v1.0",
+        "backend": "CUDA_MultiGPU",
+        "threads": 64,
+        "num_species": 10,
+        "total_input_bp": 12044707597,
+        "synteny_blocks": 692241,
+        "clades_boosted": 3,
+        "timings_sec": {
+          "prep_cold_fasta_sec": 0.0,
+          "load_avian2b_sec": 21.3188,
+          "stage1_synteny_graph_sec": 6.198,
+          "stage2a_clade_consensus_sec": 0.0,
+          "stage2b_block_align_sec": 103.8588,
+          "gpu_upload_sec": 9.7593,
+          "gpu_kernel_sec": 80.1683,
+          "stage3_block_msa_nw_sec": 84.2812,
+          "export_maf_avmsa_sec": 52.2921,
+          "core_wga_msa_sec": 194.338,
+          "warm_end_to_end_sec": 267.949,
+          "total_wall_sec": 268.1589
+        },
+        "msa_summary": {
+          "maf_blocks": 29114720,
+          "total_alignment_columns": 5474826685,
+          "conserved_columns": 3299800250,
+          "ultraconserved_elements_count": 24535,
+          "ultraconserved_elements_bp": 5955469,
+          "maf_size_mb": 20812.9326,
+          "avmsa_index_mb": 2980.6505
+        },
+        "per_species_coverage": [
+          {
+            "name": "galGal6",
+            "total_bp": 1065365425,
+            "contigs": 464,
+            "is_draft": false,
+            "aligned_bp": 814377799,
+            "aligned_mb": 814.3778,
+            "aligned_pct": 76.4412
+          },
+          {
+            "name": "melGal5",
+            "total_bp": 1128339136,
+            "contigs": 231286,
+            "is_draft": true,
+            "aligned_bp": 596696964,
+            "aligned_mb": 596.697,
+            "aligned_pct": 52.8828
+          },
+          {
+            "name": "anaPla",
+            "total_bp": 1261986430,
+            "contigs": 42,
+            "is_draft": false,
+            "aligned_bp": 829617163,
+            "aligned_mb": 829.6172,
+            "aligned_pct": 65.739
+          },
+          {
+            "name": "strCam",
+            "total_bp": 1452018929,
+            "contigs": 262,
+            "is_draft": false,
+            "aligned_bp": 847701631,
+            "aligned_mb": 847.7016,
+            "aligned_pct": 58.3809
+          },
+          {
+            "name": "colLiv",
+            "total_bp": 1325566026,
+            "contigs": 869,
+            "is_draft": false,
+            "aligned_bp": 937589596,
+            "aligned_mb": 937.5896,
+            "aligned_pct": 70.7313
+          },
+          {
+            "name": "calAnn",
+            "total_bp": 1059687259,
+            "contigs": 159,
+            "is_draft": false,
+            "aligned_bp": 776308111,
+            "aligned_mb": 776.3081,
+            "aligned_pct": 73.2582
+          },
+          {
+            "name": "aquChr",
+            "total_bp": 1233704830,
+            "contigs": 144,
+            "is_draft": false,
+            "aligned_bp": 906796200,
+            "aligned_mb": 906.7962,
+            "aligned_pct": 73.5019
+          },
+          {
+            "name": "falPer",
+            "total_bp": 1311598859,
+            "contigs": 125,
+            "is_draft": false,
+            "aligned_bp": 931154302,
+            "aligned_mb": 931.1543,
+            "aligned_pct": 70.9938
+          },
+          {
+            "name": "taeGut",
+            "total_bp": 1141148522,
+            "contigs": 41,
+            "is_draft": false,
+            "aligned_bp": 927131537,
+            "aligned_mb": 927.1315,
+            "aligned_pct": 81.2455
+          },
+          {
+            "name": "geoFor",
+            "total_bp": 1065292181,
+            "contigs": 27239,
+            "is_draft": true,
+            "aligned_bp": 919469991,
+            "aligned_mb": 919.47,
+            "aligned_pct": 86.3115
+          }
+        ],
+        "reference_k_way_depth_mb": {
+          "ge_1_species_mb": 1065.3654,
+          "ge_2_species_mb": 814.3778,
+          "ge_3_species_mb": 584.3373,
+          "ge_4_species_mb": 391.902,
+          "ge_5_species_mb": 253.8357,
+          "ge_6_species_mb": 156.8836,
+          "ge_7_species_mb": 89.0653,
+          "ge_8_species_mb": 43.2305,
+          "ge_9_species_mb": 15.8498,
+          "ge_10_species_mb": 3.0685
+        },
+        "divergence_matrix": [
+          [
+            0.0,
+            0.0853,
+            0.1618,
+            0.193,
+            0.184,
+            0.1895,
+            0.1712,
+            0.1797,
+            0.1953,
+            0.1935
+          ],
+          [
+            0.0853,
+            0.0,
+            0.165,
+            0.1948,
+            0.1862,
+            0.1918,
+            0.1742,
+            0.1821,
+            0.1973,
+            0.1949
+          ],
+          [
+            0.1618,
+            0.165,
+            0.0,
+            0.1823,
+            0.1725,
+            0.1807,
+            0.1558,
+            0.1669,
+            0.1862,
+            0.1843
+          ],
+          [
+            0.193,
+            0.1948,
+            0.1823,
+            0.0,
+            0.1863,
+            0.1933,
+            0.1699,
+            0.1801,
+            0.198,
+            0.1973
+          ],
+          [
+            0.184,
+            0.1862,
+            0.1725,
+            0.1863,
+            0.0,
+            0.1677,
+            0.1303,
+            0.1477,
+            0.1746,
+            0.1723
+          ],
+          [
+            0.1895,
+            0.1918,
+            0.1807,
+            0.1933,
+            0.1677,
+            0.0,
+            0.1489,
+            0.1619,
+            0.1814,
+            0.1792
+          ],
+          [
+            0.1712,
+            0.1742,
+            0.1558,
+            0.1699,
+            0.1303,
+            0.1489,
+            0.0,
+            0.1141,
+            0.1574,
+            0.1536
+          ],
+          [
+            0.1797,
+            0.1821,
+            0.1669,
+            0.1801,
+            0.1477,
+            0.1619,
+            0.1141,
+            0.0,
+            0.1678,
+            0.165
+          ],
+          [
+            0.1953,
+            0.1973,
+            0.1862,
+            0.198,
+            0.1746,
+            0.1814,
+            0.1574,
+            0.1678,
+            0.0,
+            0.0851
+          ],
+          [
+            0.1935,
+            0.1949,
+            0.1843,
+            0.1973,
+            0.1723,
+            0.1792,
+            0.1536,
+            0.165,
+            0.0851,
+            0.0
+          ]
+        ],
+        "random_locus_query_ms": {
+          "galGal6:chr1:10000000-10002000": 948.728,
+          "galGal6:chrZ:20000000-20002000": 994.847,
+          "galGal6:chr28:1000000-1002000": 922.993
+        }
+      }
+    }
+  }
+}

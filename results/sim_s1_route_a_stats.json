@@ -1,0 +1,16 @@
+{
+  "mode": "Route_A_Flat",
+  "threads": 32,
+  "load_and_softmask_sec": 0.039092,
+  "landmark_sec": 0.039280,
+  "align_sec": 2.467618,
+  "graph_sec": 0.000433,
+  "core_wall_sec": 2.507331,
+  "total_wall_sec": 2.546423,
+  "direct_pairs_computed": 120,
+  "close_pairs_computed": 19,
+  "distant_pairs_computed": 101,
+  "total_segments": 20897,
+  "tracepoint_bytes": 3948440,
+  "est_paf_bytes": 53697494
+}

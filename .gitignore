@@ -1,0 +1,29 @@
+# Compiled binaries & build artifacts
+bin/
+build/
+*.o
+*.so
+*.a
+
+# Genome datasets, binary caches & large alignment outputs
+data/
+*.fa
+*.fna
+*.fasta
+*.gz
+*.avian2b
+*.maf
+*.avmsa
+results/*.paf
+results/s1_col_eval_*/
+results/on_scale_*/
+results/s1_cactus_cache/
+results/p3_bio_eval/
+results/p3_head2head/
+
+# Python / OS caches
+__pycache__/
+*.py[cod]
+.DS_Store
+*.swp
+*~

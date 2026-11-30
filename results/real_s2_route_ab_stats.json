@@ -1,0 +1,16 @@
+{
+  "mode": "Route_AB_Hybrid",
+  "threads": 32,
+  "load_and_softmask_sec": 0.019104,
+  "landmark_sec": 0.023094,
+  "align_sec": 0.099154,
+  "graph_sec": 0.007834,
+  "core_wall_sec": 0.130082,
+  "total_wall_sec": 0.149186,
+  "direct_pairs_computed": 11,
+  "close_pairs_computed": 1,
+  "distant_pairs_computed": 10,
+  "total_segments": 90,
+  "tracepoint_bytes": 12360,
+  "est_paf_bytes": 156972
+}

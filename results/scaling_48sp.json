@@ -1,0 +1,45 @@
+{
+  "n_species": 48,
+  "total_pairs": 1128,
+  "lastz_est_wall_sec": 116.67,
+  "route_a_idea1": {
+    "total_wall_sec": 65.418,
+    "core_wall_sec": 65.344,
+    "speedup_vs_lastz": 1.8,
+    "direct_pairs": 1128,
+    "close_pairs": 195,
+    "distant_pairs": 933,
+    "tracepoint_mb": 82.65,
+    "est_paf_mb": 620.39
+  },
+  "route_a_idea2": {
+    "total_wall_sec": 194.117,
+    "core_wall_sec": 194.043,
+    "speedup_vs_lastz": 0.6,
+    "direct_pairs": 1128,
+    "close_pairs": 195,
+    "distant_pairs": 933,
+    "tracepoint_mb": 84.12,
+    "est_paf_mb": 632.2
+  },
+  "route_b_idea1": {
+    "total_wall_sec": 9.967,
+    "core_wall_sec": 9.891,
+    "speedup_vs_lastz": 11.7,
+    "direct_pairs": 234,
+    "close_pairs": 219,
+    "distant_pairs": 15,
+    "tracepoint_mb": 19.13,
+    "est_paf_mb": 627.65
+  },
+  "route_b_idea2": {
+    "total_wall_sec": 17.28,
+    "core_wall_sec": 17.199,
+    "speedup_vs_lastz": 6.8,
+    "direct_pairs": 234,
+    "close_pairs": 219,
+    "distant_pairs": 15,
+    "tracepoint_mb": 19.2,
+    "est_paf_mb": 630.75
+  }
+}

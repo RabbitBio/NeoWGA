@@ -1,0 +1,599 @@
+#ifdef USE_CUDA
+
+#include "gpu_aligner.hpp"
+#include <cstring>
+#include <cuda_runtime.h>
+#include <omp.h>
+#include <stdexcept>
+
+#define CUDA_CHECK(call)                                                                          \
+    do {                                                                                          \
+        cudaError_t err__ = (call);                                                               \
+        if (err__ != cudaSuccess) {                                                               \
+            throw std::runtime_error(std::string("CUDA error: ") + cudaGetErrorString(err__));    \
+        }                                                                                         \
+    } while (0)
+
+namespace avian {
+
+struct DevBoxTask {
+    uint64_t off_a;
+    uint32_t len_a;
+    uint64_t off_b; // offset in d_fwd_pool (if '+') or d_rc_pool (if '-')
+    uint32_t len_b;
+    uint8_t is_minus;
+    uint8_t high_gc;
+    uint8_t is_close;
+    uint8_t is_rescue;
+};
+
+struct DevRawHSP {
+    uint32_t box_idx;
+    uint32_t sa, ea;
+    uint32_t sb, eb;
+    int32_t score;
+    uint32_t matches;
+};
+
+// Packed byte encoding: bits [0..2] = 2-bit base (0..3 or 4=N), bit 3 = softmask (0 or 1)
+// Sentinel padding byte = 0x0C ((1 << 3) | 4)
+__device__ __forceinline__ uint8_t d_base(uint8_t pk) { return pk & 7u; }
+__device__ __forceinline__ uint8_t d_mask(uint8_t pk) { return (pk >> 3) & 1u; }
+__device__ __forceinline__ uint8_t d_twobit_to_ry(uint8_t b) { return b & 1u; }
+
+__device__ __forceinline__ bool d_seed_reg_t1(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    const int ex[6] = {0, 1, 5, 9, 13, 17};
+    const int ry[8] = {2, 4, 7, 10, 12, 15, 16, 18};
+    if (p + 19 > n) return false;
+    uint32_t k = 0;
+    #pragma unroll
+    for (int i = 0; i < 6; ++i) { uint8_t b = d_base(s[p + ex[i]]); if (b >= 4) return false; k = (k << 2) | b; }
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { uint8_t b = d_base(s[p + ry[i]]); if (b >= 4) return false; k = (k << 1) | d_twobit_to_ry(b); }
+    key = k; // 20 bits
+    return true;
+}
+
+__device__ __forceinline__ bool d_seed_reg_t2(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    const int ex[6] = {0, 3, 7, 11, 16, 19};
+    const int ry[8] = {1, 4, 6, 9, 13, 15, 18, 20};
+    if (p + 21 > n) return false;
+    uint32_t k = 0;
+    #pragma unroll
+    for (int i = 0; i < 6; ++i) { uint8_t b = d_base(s[p + ex[i]]); if (b >= 4) return false; k = (k << 2) | b; }
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { uint8_t b = d_base(s[p + ry[i]]); if (b >= 4) return false; k = (k << 1) | d_twobit_to_ry(b); }
+    key = k | (1u << 20);
+    return true;
+}
+
+__device__ __forceinline__ bool d_seed_codon_t3(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    const int ex[8] = {0, 1, 3, 4, 6, 7, 9, 10};
+    const int ry[4] = {2, 5, 8, 11};
+    if (p + 12 > n) return false;
+    uint32_t k = 0;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { uint8_t b = d_base(s[p + ex[i]]); if (b >= 4) return false; k = (k << 2) | b; }
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) { uint8_t b = d_base(s[p + ry[i]]); if (b >= 4) return false; k = (k << 1) | d_twobit_to_ry(b); }
+    key = k | (2u << 20);
+    return true;
+}
+
+__device__ __forceinline__ bool d_seed_close_syncmer(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    if (p + 13 > n) return false;
+    uint32_t kmer = 0;
+    #pragma unroll
+    for (int i = 0; i < 13; ++i) {
+        uint8_t b = d_base(s[p + i]);
+        if (b >= 4) return false;
+        kmer = (kmer << 2) | b;
+    }
+    const uint32_t s_mask = (1u << 14) - 1u;
+    uint32_t min_h = 0xFFFFFFFFu;
+    int min_pos = 0;
+    #pragma unroll
+    for (int j = 0; j <= 6; ++j) {
+        uint32_t sub = (kmer >> (2 * (6 - j))) & s_mask;
+        uint32_t h = sub * 2654435761u;
+        if (h < min_h) { min_h = h; min_pos = j; }
+    }
+    if (min_pos != 3) return false;
+    key = kmer & ((1u << 22) - 1u);
+    return true;
+}
+
+__device__ __forceinline__ int32_t d_score_window_hoxd55(const uint8_t* a, const uint8_t* b, uint32_t len, bool high_gc) {
+    const int32_t m_sc = high_gc ? 82 : 91;
+    int32_t sc = 0;
+    for (uint32_t i = 0; i < len; ++i) {
+        uint8_t ba = d_base(a[i]), bb = d_base(b[i]);
+        if (ba >= 4 || bb >= 4) { sc -= 50; continue; }
+        uint8_t x = ba ^ bb;
+        sc += (x == 0) ? m_sc : ((x == 2) ? -10 : -90);
+    }
+    return sc;
+}
+
+__device__ __forceinline__ void d_gapped_extend_end(
+    const uint8_t* a, uint32_t max_a,
+    const uint8_t* b, uint32_t max_b,
+    int dir,
+    bool high_gc,
+    uint32_t& out_da,
+    uint32_t& out_db,
+    int32_t& out_gain,
+    uint32_t& out_mat
+) {
+    out_da = 0; out_db = 0; out_gain = 0; out_mat = 0;
+    uint32_t lim_a = min(max_a, 148u);
+    uint32_t lim_b = min(max_b, 148u);
+    if (lim_a < 4 || lim_b < 4) return;
+
+    constexpr int BW = 9;
+    constexpr int W = 2 * BW + 1;
+    const int32_t NEG = -10000000;
+    const int32_t m_sc = high_gc ? 82 : 91;
+    const int32_t go = 290, ge = 24;
+
+    int32_t H_prev[W], E_arr[W];
+    #pragma unroll
+    for (int d = 0; d < W; ++d) { H_prev[d] = NEG; E_arr[d] = NEG; }
+    H_prev[BW] = 0;
+    for (int off = 1; off <= BW && off <= static_cast<int>(lim_b); ++off) {
+        H_prev[BW + off] = -(go + off * ge);
+    }
+
+    int32_t best_sc = 0;
+    uint32_t best_i = 0, best_j = 0;
+
+    for (uint32_t i = 1; i <= lim_a; ++i) {
+        uint8_t ba = d_base((dir > 0) ? a[i - 1] : *(a - static_cast<int>(i)));
+        if (ba >= 4) break;
+        int32_t H_cur[W];
+        #pragma unroll
+        for (int d = 0; d < W; ++d) H_cur[d] = NEG;
+
+        int32_t F = NEG;
+        int32_t row_max = NEG;
+
+        #pragma unroll
+        for (int d = 0; d < W; ++d) {
+            int j = static_cast<int>(i) + (d - BW);
+            if (j < 0 || j > static_cast<int>(lim_b)) continue;
+            if (j == 0) {
+                H_cur[d] = -(go + static_cast<int32_t>(i) * ge);
+                continue;
+            }
+            uint8_t bb = d_base((dir > 0) ? b[j - 1] : *(b - j));
+            if (bb >= 4) { F = NEG; continue; }
+
+            int32_t e_val = NEG;
+            if (d + 1 < W) {
+                e_val = max(H_prev[d + 1] - (go + ge), E_arr[d + 1] - ge);
+            }
+            E_arr[d] = e_val;
+
+            if (d > 0) {
+                F = max(H_cur[d - 1] - (go + ge), F - ge);
+            } else {
+                F = NEG;
+            }
+
+            uint8_t x = ba ^ bb;
+            int32_t sub = (x == 0) ? m_sc : ((x == 2) ? -10 : -90);
+            int32_t diag_v = H_prev[d] + sub;
+            int32_t val = max(diag_v, max(e_val, F));
+            H_cur[d] = val;
+            if (val > row_max) row_max = val;
+            if (val > best_sc) {
+                best_sc = val;
+                best_i = i;
+                best_j = static_cast<uint32_t>(j);
+            }
+        }
+        #pragma unroll
+        for (int d = 0; d < W; ++d) H_prev[d] = H_cur[d];
+        if (best_sc - row_max > 820) break;
+    }
+
+    if (best_sc >= 135 && best_i > 0 && best_j > 0) {
+        out_da = best_i; out_db = best_j; out_gain = best_sc;
+        out_mat = static_cast<uint32_t>(min(best_i, best_j) * 0.74f);
+    }
+}
+
+__device__ __forceinline__ bool d_is_masked_simple_repeat(const uint8_t* p) {
+    if (!(d_mask(p[0]) && d_mask(p[8]) && d_mask(p[16]))) return false;
+    uint8_t b0 = d_base(p[0]), b1 = d_base(p[1]), b2 = d_base(p[2]);
+    uint8_t b3 = d_base(p[3]), b4 = d_base(p[4]), b5 = d_base(p[5]);
+    return (b0 == b2 && b1 == b3) || (b0 == b3 && b1 == b4 && b2 == b5);
+}
+
+__global__ void gpu_batch_align_boxes_kernel(
+    const uint8_t* __restrict__ fwd_pool,
+    const uint8_t* __restrict__ rc_pool,
+    const DevBoxTask* __restrict__ tasks,
+    uint32_t n_tasks,
+    DevRawHSP* __restrict__ out_hsps,
+    uint32_t* __restrict__ d_hsp_count,
+    uint32_t max_hsps
+) {
+    uint32_t box_id = blockIdx.x;
+    if (box_id >= n_tasks) return;
+
+    const DevBoxTask task = tasks[box_id];
+    if (task.len_a < 50 || task.len_b < 50) return;
+
+    const uint8_t* ptr_a = fwd_pool + task.off_a;
+    const uint8_t* ptr_b = task.is_minus ? (rc_pool + task.off_b) : (fwd_pool + task.off_b);
+
+    __shared__ uint32_t s_table[8192];
+    __shared__ uint32_t s_diag_last[2048];
+    __shared__ uint32_t s_diag_cov[2048];
+
+    const bool high_gc = (task.high_gc != 0);
+    const bool is_close = (task.is_close != 0);
+    const bool is_rescue = (task.is_rescue != 0);
+    const int32_t m_sc = high_gc ? 82 : 91;
+    const int32_t min_hsp = is_close ? 950 : (is_rescue ? 1850 : 1120);
+    const int32_t xdrop = is_close ? 360 : 680;
+
+    constexpr uint32_t B_TILE = 1600u;
+    constexpr uint32_t B_OVERLAP = 64u;
+    constexpr uint32_t B_STRIDE = B_TILE - B_OVERLAP;
+
+    auto insert_seed = [&](uint32_t full_key, uint32_t off_in_tile) {
+        uint32_t set_idx = ((full_key * 2654435761u) >> 22) & 1023u;
+        uint32_t sig20 = (full_key ^ (full_key >> 11)) & 0xFFFFFu;
+        if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
+        uint32_t packed = (sig20 << 12) | (off_in_tile & 0xFFFu);
+        uint32_t base = set_idx << 3;
+        #pragma unroll
+        for (int w = 0; w < 8; ++w) {
+            uint32_t prev = atomicCAS(&s_table[base + w], 0xFFFFFFFFu, packed);
+            if (prev == 0xFFFFFFFFu) break;
+        }
+    };
+
+    for (uint32_t b_start = 0; b_start < task.len_b; b_start += B_STRIDE) {
+        uint32_t tile_len = min(B_TILE, task.len_b - b_start);
+        if (tile_len < 24) break;
+
+        for (uint32_t i = threadIdx.x; i < 8192; i += blockDim.x) s_table[i] = 0xFFFFFFFFu;
+        for (uint32_t i = threadIdx.x; i < 2048; i += blockDim.x) {
+            s_diag_last[i] = 0u;
+            s_diag_cov[i]  = 0u;
+        }
+        __syncthreads();
+
+        uint32_t step_b = is_rescue ? 2u : 1u;
+        for (uint32_t off = threadIdx.x * step_b; off + 22 <= tile_len; off += blockDim.x * step_b) {
+            uint32_t gp = b_start + off;
+            if (d_is_masked_simple_repeat(ptr_b + gp)) continue;
+            uint32_t k = 0;
+            if (is_close) {
+                if (d_seed_close_syncmer(ptr_b + b_start, off, tile_len, k)) insert_seed(k, off);
+                if ((off & 1u) == 0u) {
+                    uint32_t kc = 0;
+                    if (d_seed_codon_t3(ptr_b + b_start, off, tile_len, kc)) insert_seed(kc, off);
+                }
+            } else {
+                if (d_seed_reg_t1(ptr_b + b_start, off, tile_len, k)) insert_seed(k, off);
+                if (!is_rescue) {
+                    uint32_t k2 = 0;
+                    if (d_seed_reg_t2(ptr_b + b_start, off, tile_len, k2)) insert_seed(k2, off);
+                    uint32_t k3 = 0;
+                    if (d_seed_codon_t3(ptr_b + b_start, off, tile_len, k3)) insert_seed(k3, off);
+                }
+            }
+        }
+        __syncthreads();
+
+        uint32_t step_a = is_rescue ? 2u : 1u;
+        for (uint32_t base_a = 0; base_a + 22 <= task.len_a; base_a += blockDim.x * step_a) {
+            uint32_t pa = base_a + threadIdx.x * step_a;
+            bool skip_low_comp_a = (pa + 22 <= task.len_a) && d_is_masked_simple_repeat(ptr_a + pa);
+            if (pa + 22 <= task.len_a && !skip_low_comp_a) {
+                uint32_t keys[3];
+                int n_keys = 0;
+                if (is_close) {
+                    if (d_seed_close_syncmer(ptr_a, pa, task.len_a, keys[n_keys])) ++n_keys;
+                    if ((pa & 1u) == 0u && d_seed_codon_t3(ptr_a, pa, task.len_a, keys[n_keys])) ++n_keys;
+                } else {
+                    if (d_seed_reg_t1(ptr_a, pa, task.len_a, keys[n_keys])) ++n_keys;
+                    if (!is_rescue) {
+                        if (d_seed_reg_t2(ptr_a, pa, task.len_a, keys[n_keys])) ++n_keys;
+                        if (d_seed_codon_t3(ptr_a, pa, task.len_a, keys[n_keys])) ++n_keys;
+                    }
+                }
+
+                for (int ki = 0; ki < n_keys; ++ki) {
+                    uint32_t fk = keys[ki];
+                    uint32_t set_idx = ((fk * 2654435761u) >> 22) & 1023u;
+                    uint32_t sig20 = (fk ^ (fk >> 11)) & 0xFFFFFu;
+                    if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
+                    uint32_t tbase = set_idx << 3;
+
+                    #pragma unroll
+                    for (int w = 0; w < 8; ++w) {
+                        uint32_t entry = s_table[tbase + w];
+                        if (entry == 0xFFFFFFFFu) break;
+                        if ((entry >> 12) != sig20) continue;
+
+                        uint32_t off_b_tile = entry & 0xFFFu;
+                        uint32_t pb = b_start + off_b_tile;
+                        uint32_t raw_qd = (pa + tile_len - off_b_tile) >> (is_close ? 2 : 3);
+                        uint32_t dslot = raw_qd % 2042u + 2u;
+                        uint32_t qd_tag = (raw_qd / 2042u) + 1u;
+
+                        uint32_t cur_cov = s_diag_cov[dslot];
+                        if ((cur_cov >> 16) == qd_tag) {
+                            uint32_t cov_end = cur_cov & 0xFFFFu;
+                            if (pa < cov_end && cov_end <= pa + 1200u) continue;
+                        }
+
+                        uint32_t old_p0 = atomicMax(&s_diag_last[dslot], pa + 1u);
+                        bool trig = is_close;
+                        if (!trig) {
+                            if (old_p0 > 0) {
+                                int d0 = abs(static_cast<int>(pa) - static_cast<int>(old_p0 - 1u));
+                                if (d0 >= 3 && d0 <= 280) trig = true;
+                            }
+                            if (!trig && !is_rescue) {
+                                uint32_t p_m1 = s_diag_last[dslot - 1];
+                                if (p_m1 > 0) {
+                                    int dm = abs(static_cast<int>(pa) - static_cast<int>(p_m1 - 1u));
+                                    if (dm >= 3 && dm <= 280) trig = true;
+                                }
+                                uint32_t p_p1 = s_diag_last[dslot + 1];
+                                if (!trig && p_p1 > 0) {
+                                    int dp1 = abs(static_cast<int>(pa) - static_cast<int>(p_p1 - 1u));
+                                    if (dp1 >= 3 && dp1 <= 280) trig = true;
+                                }
+                            }
+                            if (!trig && !is_rescue) {
+                                bool is_codon_t3 = ((fk >> 21) == 2u);
+                                uint32_t sh = min(12u, min(pa, pb));
+                                uint32_t pla = pa - sh, plb = pb - sh;
+                                uint32_t cl = min(is_codon_t3 ? 38u : 48u, min(task.len_a - pla, task.len_b - plb));
+                                int32_t req = is_codon_t3 ? 1040 : 1140;
+                                if (cl >= 32 && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= req) {
+                                    trig = true;
+                                }
+                            }
+                        }
+
+                        if (trig) {
+                            uint32_t sh = min(12u, min(pa, pb));
+                            uint32_t pla = pa - sh, plb = pb - sh;
+                            uint32_t cl = min(44u, min(task.len_a - pla, task.len_b - plb));
+                            if (cl >= 22 && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= 440) {
+                                int32_t cur = 0, best_l = 0;
+                                uint32_t le = 0, ble = 0, lm = 0, blm = 0;
+                                while (pa > le && pb > le) {
+                                    ++le;
+                                    uint8_t ba = d_base(ptr_a[pa - le]), bb = d_base(ptr_b[pb - le]);
+                                    if (ba >= 4 || bb >= 4) break;
+                                    uint8_t x = ba ^ bb;
+                                    if (x == 0) { cur += m_sc; ++lm; }
+                                    else cur += (x == 2) ? -10 : -90;
+                                    if (cur > best_l) { best_l = cur; ble = le; blm = lm; }
+                                    else if (best_l - cur > xdrop) break;
+                                }
+                                cur = 0;
+                                int32_t best_r = 0;
+                                uint32_t re = 0, bre = 0, rm = 0, brm = 0;
+                                while (pa + re < task.len_a && pb + re < task.len_b) {
+                                    uint8_t ba = d_base(ptr_a[pa + re]), bb = d_base(ptr_b[pb + re]);
+                                    if (ba >= 4 || bb >= 4) break;
+                                    ++re;
+                                    uint8_t x = ba ^ bb;
+                                    if (x == 0) { cur += m_sc; ++rm; }
+                                    else cur += (x == 2) ? -10 : -90;
+                                    if (cur > best_r) { best_r = cur; bre = re; brm = rm; }
+                                    else if (best_r - cur > xdrop) break;
+                                }
+
+                                uint32_t hsa = pa - ble, hea = pa + bre;
+                                uint32_t hsb = pb - ble, heb = pb + bre;
+                                int32_t hsc = best_l + best_r;
+                                uint32_t hmat = blm + brm;
+
+                                if (hsc >= 850) {
+                                    uint32_t lda, ldb, lgm; int32_t lsc;
+                                    d_gapped_extend_end(ptr_a + hsa, hsa, ptr_b + hsb, hsb, -1, high_gc, lda, ldb, lsc, lgm);
+                                    hsa -= lda; hsb -= ldb; hsc += lsc; hmat += lgm;
+
+                                    uint32_t rda, rdb, rgm; int32_t rsc;
+                                    d_gapped_extend_end(ptr_a + hea, task.len_a - hea, ptr_b + heb, task.len_b - heb, +1, high_gc, rda, rdb, rsc, rgm);
+                                    hea += rda; heb += rdb; hsc += rsc; hmat += rgm;
+                                }
+
+                                if (hsc >= min_hsp) {
+                                    uint32_t packed_cov = (qd_tag << 16) | min(65535u, hea);
+                                    atomicMax(&s_diag_cov[dslot], packed_cov);
+                                    atomicMax(&s_diag_cov[dslot - 1], packed_cov);
+                                    atomicMax(&s_diag_cov[dslot + 1], packed_cov);
+                                    uint32_t out_idx = atomicAdd(d_hsp_count, 1u);
+                                    if (out_idx < max_hsps) {
+                                        out_hsps[out_idx] = DevRawHSP{box_id, hsa, hea, hsb, heb, hsc, hmat};
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+}
+
+CudaGenomeContext::~CudaGenomeContext() {
+    for (auto& d : devs_) {
+        cudaSetDevice(d.dev_id);
+        if (d.d_fwd_pool) cudaFree(d.d_fwd_pool);
+        if (d.d_rc_pool) cudaFree(d.d_rc_pool);
+    }
+}
+
+void CudaGenomeContext::upload_genomes(const std::vector<Genome>& genomes) {
+    CUDA_CHECK(cudaGetDeviceCount(&n_gpus_));
+    if (n_gpus_ <= 0) throw std::runtime_error("No CUDA GPUs visible!");
+
+    ctg_offsets_.resize(genomes.size());
+    size_t total_bytes = 0;
+    for (size_t s = 0; s < genomes.size(); ++s) {
+        ctg_offsets_[s].resize(genomes[s].contigs.size());
+        for (size_t c = 0; c < genomes[s].contigs.size(); ++c) {
+            ctg_offsets_[s][c] = total_bytes;
+            total_bytes += genomes[s].contigs[c].seq2b.size() + 64;
+        }
+    }
+
+    constexpr uint8_t SENTINEL = 0x0Cu; // mask=1, base=4(N)
+    devs_.resize(n_gpus_);
+    #pragma omp parallel for num_threads(n_gpus_)
+    for (int g = 0; g < n_gpus_; ++g) {
+        CUDA_CHECK(cudaSetDevice(g));
+        devs_[g].dev_id = g;
+        devs_[g].pool_bytes = total_bytes;
+        CUDA_CHECK(cudaMalloc(&devs_[g].d_fwd_pool, total_bytes));
+        CUDA_CHECK(cudaMalloc(&devs_[g].d_rc_pool, total_bytes));
+        CUDA_CHECK(cudaMemset(devs_[g].d_fwd_pool, SENTINEL, total_bytes));
+        CUDA_CHECK(cudaMemset(devs_[g].d_rc_pool, SENTINEL, total_bytes));
+    }
+
+    constexpr size_t CHUNK = 64ull * 1024ull * 1024ull;
+    std::vector<uint8_t> b_fwd(CHUNK, SENTINEL), b_rc(CHUNK, SENTINEL);
+    size_t chunk_base = 0;
+    auto flush_chunk = [&](size_t valid_len) {
+        if (valid_len == 0) return;
+        #pragma omp parallel for num_threads(n_gpus_)
+        for (int g = 0; g < n_gpus_; ++g) {
+            CUDA_CHECK(cudaSetDevice(devs_[g].dev_id));
+            CUDA_CHECK(cudaMemcpy(devs_[g].d_fwd_pool + chunk_base, b_fwd.data(), valid_len, cudaMemcpyHostToDevice));
+            CUDA_CHECK(cudaMemcpy(devs_[g].d_rc_pool + chunk_base, b_rc.data(), valid_len, cudaMemcpyHostToDevice));
+        }
+        std::fill(b_fwd.begin(), b_fwd.begin() + valid_len, SENTINEL);
+        std::fill(b_rc.begin(), b_rc.begin() + valid_len, SENTINEL);
+    };
+
+    for (size_t s = 0; s < genomes.size(); ++s) {
+        for (size_t c = 0; c < genomes[s].contigs.size(); ++c) {
+            const auto& ctg = genomes[s].contigs[c];
+            size_t len = ctg.seq2b.size();
+            size_t off = ctg_offsets_[s][c];
+            size_t pos = 0;
+            while (pos < len) {
+                if (off + pos >= chunk_base + CHUNK) {
+                    flush_chunk(CHUNK);
+                    chunk_base += CHUNK;
+                }
+                size_t rel = (off + pos) - chunk_base;
+                size_t take = std::min(len - pos, CHUNK - rel);
+                const uint8_t* sf = ctg.seq2b.data() + pos;
+                const uint8_t* mf = ctg.softmask.data() + pos;
+                const uint8_t* sr = ctg.rc_seq2b.data() + pos;
+                const uint8_t* mr = ctg.rc_mask.data() + pos;
+                uint8_t* df = b_fwd.data() + rel;
+                uint8_t* dr = b_rc.data() + rel;
+                for (size_t k = 0; k < take; ++k) {
+                    df[k] = static_cast<uint8_t>(((mf[k] & 1u) << 3) | (sf[k] & 7u));
+                    dr[k] = static_cast<uint8_t>(((mr[k] & 1u) << 3) | (sr[k] & 7u));
+                }
+                pos += take;
+            }
+        }
+    }
+    if (total_bytes > chunk_base) {
+        flush_chunk(std::min(CHUNK, total_bytes - chunk_base));
+    }
+}
+
+void CudaGenomeContext::run_boxes_on_gpus(
+    const std::vector<Genome>& /*genomes*/,
+    const std::vector<GPUBatchBox>& boxes,
+    std::vector<std::vector<RawHSP>>& out_box_hsps
+) {
+    out_box_hsps.assign(boxes.size(), {});
+    if (boxes.empty() || n_gpus_ <= 0) return;
+
+    size_t total_boxes = boxes.size();
+    #pragma omp parallel num_threads(n_gpus_)
+    {
+        int g = omp_get_thread_num();
+        CUDA_CHECK(cudaSetDevice(devs_[g].dev_id));
+
+        size_t b_lo = (total_boxes * g) / n_gpus_;
+        size_t b_hi = (total_boxes * (g + 1)) / n_gpus_;
+        size_t sub_n = b_hi - b_lo;
+        if (sub_n > 0) {
+            constexpr size_t MAX_SUB_BOXES = 32768ull;
+            constexpr uint32_t CAP_HSPS = 110000000u;
+            size_t alloc_boxes = std::min(sub_n, MAX_SUB_BOXES);
+            uint32_t max_hsps = static_cast<uint32_t>(std::min<size_t>(CAP_HSPS, alloc_boxes * 3072ull + 262144ull));
+
+            DevBoxTask* d_tasks = nullptr;
+            DevRawHSP* d_hsps = nullptr;
+            uint32_t* d_cnt = nullptr;
+            CUDA_CHECK(cudaMalloc(&d_tasks, alloc_boxes * sizeof(DevBoxTask)));
+            CUDA_CHECK(cudaMalloc(&d_hsps, max_hsps * sizeof(DevRawHSP)));
+            CUDA_CHECK(cudaMalloc(&d_cnt, sizeof(uint32_t)));
+
+            std::vector<DevBoxTask> h_tasks;
+            std::vector<DevRawHSP> h_out;
+            for (size_t off = 0; off < sub_n; off += MAX_SUB_BOXES) {
+                size_t cur_n = std::min(MAX_SUB_BOXES, sub_n - off);
+                h_tasks.resize(cur_n);
+                for (size_t i = 0; i < cur_n; ++i) {
+                    const auto& bx = boxes[b_lo + off + i];
+                    uint64_t base_a = ctg_offsets_[bx.sp_a][bx.ctg_a] + bx.sa;
+                    uint32_t rc_off_b = (bx.strand == '+') ? bx.sb : (bx.tot_b - bx.eb);
+                    uint64_t base_b = ctg_offsets_[bx.sp_b][bx.ctg_b] + rc_off_b;
+                    h_tasks[i] = DevBoxTask{
+                        base_a, bx.ea - bx.sa,
+                        base_b, bx.eb - bx.sb,
+                        static_cast<uint8_t>(bx.strand == '-' ? 1 : 0),
+                        bx.high_gc, bx.is_close, bx.is_rescue
+                    };
+                }
+
+                uint32_t cur_max_hsps = static_cast<uint32_t>(std::min<size_t>(max_hsps, cur_n * 3072ull + 262144ull));
+                CUDA_CHECK(cudaMemcpy(d_tasks, h_tasks.data(), cur_n * sizeof(DevBoxTask), cudaMemcpyHostToDevice));
+                CUDA_CHECK(cudaMemset(d_cnt, 0, sizeof(uint32_t)));
+
+                gpu_batch_align_boxes_kernel<<<static_cast<uint32_t>(cur_n), 256>>>(
+                    devs_[g].d_fwd_pool, devs_[g].d_rc_pool,
+                    d_tasks, static_cast<uint32_t>(cur_n),
+                    d_hsps, d_cnt, cur_max_hsps
+                );
+                CUDA_CHECK(cudaGetLastError());
+                CUDA_CHECK(cudaDeviceSynchronize());
+
+                uint32_t h_cnt = 0;
+                CUDA_CHECK(cudaMemcpy(&h_cnt, d_cnt, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+                h_cnt = std::min(h_cnt, cur_max_hsps);
+                h_out.resize(h_cnt);
+                if (h_cnt > 0) {
+                    CUDA_CHECK(cudaMemcpy(h_out.data(), d_hsps, h_cnt * sizeof(DevRawHSP), cudaMemcpyDeviceToHost));
+                }
+
+                for (const auto& dh : h_out) {
+                    out_box_hsps[b_lo + off + dh.box_idx].push_back(
+                        RawHSP{dh.sa, dh.ea, dh.sb, dh.eb, dh.score, dh.matches}
+                    );
+                }
+            }
+
+            cudaFree(d_tasks);
+            cudaFree(d_hsps);
+            cudaFree(d_cnt);
+        }
+    }
+}
+
+} // namespace avian
+
+#endif
