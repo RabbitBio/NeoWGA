@@ -203,6 +203,23 @@ inline double sequence_entropy(const uint8_t* seq, uint32_t len) {
     return ent;
 }
 
+inline bool is_periodic_microsatellite(const uint8_t* seq, uint32_t len, double ent) {
+    if (len < 12) return true;
+    uint32_t step = (len > 384) ? (len / 192) : 1;
+    uint32_t n1 = 0, m1 = 0, n2 = 0, m2 = 0, n3 = 0, m3 = 0;
+    for (uint32_t i = 0; i + 3 < len; i += step) {
+        uint8_t b0 = seq[i];
+        if (b0 >= 4) continue;
+        if (seq[i + 1] < 4) { ++n1; if (b0 == seq[i + 1]) ++m1; }
+        if (seq[i + 2] < 4) { ++n2; if (b0 == seq[i + 2]) ++m2; }
+        if (seq[i + 3] < 4) { ++n3; if (b0 == seq[i + 3]) ++m3; }
+    }
+    if (n1 >= 8 && m1 * 100u >= n1 * 78u) return true;
+    if (n2 >= 8 && m2 * 100u >= n2 * 78u) return true;
+    if (ent < 1.28 && n3 >= 8 && m3 * 100u >= n3 * 84u) return true;
+    return false;
+}
+
 struct RawHSP {
     uint32_t sa, ea;
     uint32_t sb, eb;
@@ -1034,14 +1051,26 @@ inline void chain_hsps_to_segments(
         seg.source_mode = source_mode;
 
         build_tracepoints_and_bridge(sub, seq_a, seq_b, high_gc, seg);
-        if (seg.aln_len < 26 || seg.score < 850) return;
+        uint32_t min_seg_l = (source_mode == 2) ? 21u : 26u;
+        int32_t  min_seg_s = (source_mode == 2) ? 820 : 850;
+        if (seg.aln_len < min_seg_l || seg.score < min_seg_s) return;
         if (seg.matches * 100u >= seg.aln_len * 60u) {
             seg.score = std::max(seg.score, std::min<int32_t>(seg.score + 1200, parent_chain_score));
         }
 
-        double ent_a = sequence_entropy(seq_a + seg.start_a, seg.end_a - seg.start_a);
-        double ent_b = sequence_entropy(seq_b + seg.start_b, seg.end_b - seg.start_b);
-        if (ent_a < 1.44 || ent_b < 1.44) return;
+        uint32_t spn_a = seg.end_a - seg.start_a;
+        uint32_t spn_b = seg.end_b - seg.start_b;
+        double ent_a = sequence_entropy(seq_a + seg.start_a, spn_a);
+        double ent_b = sequence_entropy(seq_b + seg.start_b, spn_b);
+        if (source_mode == 2) {
+            if (ent_a < 1.20 || ent_b < 1.20) return;
+            if ((ent_a < 1.44 && is_periodic_microsatellite(seq_a + seg.start_a, spn_a, ent_a)) ||
+                (ent_b < 1.44 && is_periodic_microsatellite(seq_b + seg.start_b, spn_b, ent_b))) {
+                return;
+            }
+        } else {
+            if (ent_a < 1.44 || ent_b < 1.44) return;
+        }
 
         seg.start_a += win_off_a;
         seg.end_a   += win_off_a;
@@ -1543,13 +1572,24 @@ inline bool seed_cne_slot15(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& 
     return true;
 }
 
+inline bool seed_codon_biophys14(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    static const int ex[6] = {0, 1, 4, 7, 10, 13};
+    static const int ry[8] = {2, 3, 5, 6, 8, 9, 11, 12};
+    if (p + 14 > n) return false;
+    uint32_t k = 0;
+    for (int i = 0; i < 6; ++i) { uint8_t b = s[p + ex[i]]; if (b >= 4) return false; k = (k << 2) | b; }
+    for (int i = 0; i < 8; ++i) { uint8_t b = s[p + ry[i]]; if (b >= 4) return false; k = (k << 1) | twobit_to_ry(b); }
+    key = k | (4u << 21);
+    return true;
+}
+
 inline void rescue_syntenic_intron_slot(
     const Genome& ga, int ctg_a, uint32_t sa, uint32_t ea,
     const Genome& gb, int ctg_b, uint32_t sb, uint32_t eb,
     char strand,
     std::vector<AlignSegment>& out_rescued
 ) {
-    if (ea <= sa + 28 || eb <= sb + 28) return;
+    if (ea <= sa + 22 || eb <= sb + 22) return;
     uint32_t len_a = ea - sa;
     uint32_t len_b = eb - sb;
     if (len_a > 28000u || len_b > 34000u) return;
@@ -1572,13 +1612,14 @@ inline void rescue_syntenic_intron_slot(
         direct_banded_local_sw(ptr_a, 0, len_a, ptr_b, 0, len_b, high_gc, 1120, hsps);
     }
 
-    // Unmasked Codon-Wobble (`12 bp`) + CNE (`15 bp`) micro-seed scan via O(L) L2SeedHashTable!
+    // Unmasked Codon-Wobble (`12/14 bp`) + CNE (`15 bp`) micro-seed scan via O(L) L2SeedHashTable!
     auto is_simple_tandem = [](const uint8_t* s, uint32_t p) -> bool {
         return (s[p] == s[p + 2] && s[p + 1] == s[p + 3] && s[p + 2] == s[p + 4] && s[p + 3] == s[p + 5]) ||
                (s[p] == s[p + 3] && s[p + 1] == s[p + 4] && s[p + 2] == s[p + 5] && s[p + 3] == s[p + 6]);
     };
 
-    constexpr uint16_t MAX_SLOT_OCC = 10u;
+    constexpr uint16_t MAX_SLOT_OCC = 12u;
+    const bool sub_cne = (std::max(len_a, len_b) > 6000u);
     auto& sht = tls_seed_hash();
     sht.reset();
 
@@ -1586,9 +1627,9 @@ inline void rescue_syntenic_intron_slot(
         if (p + 7 <= len_b && is_simple_tandem(ptr_b, p)) continue;
         uint32_t kc = 0;
         if (seed_codon_t3(ptr_b, p, len_b, kc)) sht.insert_b(kc, p, MAX_SLOT_OCC);
-        if (p + 15 <= len_b) {
-            uint32_t kr = 0;
-            if (seed_cne_slot15(ptr_b, p, len_b, kr)) sht.insert_b(kr, p, MAX_SLOT_OCC);
+        if (p + 14 <= len_b && seed_codon_biophys14(ptr_b, p, len_b, kc)) sht.insert_b(kc, p, MAX_SLOT_OCC);
+        if ((!sub_cne || (p & 1u) == 0u) && p + 15 <= len_b && seed_cne_slot15(ptr_b, p, len_b, kc)) {
+            sht.insert_b(kc, p, MAX_SLOT_OCC);
         }
     }
     if (!sht.groups.empty()) {
@@ -1596,9 +1637,9 @@ inline void rescue_syntenic_intron_slot(
             if (p + 7 <= len_a && is_simple_tandem(ptr_a, p)) continue;
             uint32_t kc = 0;
             if (seed_codon_t3(ptr_a, p, len_a, kc)) sht.record_a(kc, p, MAX_SLOT_OCC);
-            if (p + 15 <= len_a) {
-                uint32_t kr = 0;
-                if (seed_cne_slot15(ptr_a, p, len_a, kr)) sht.record_a(kr, p, MAX_SLOT_OCC);
+            if (p + 14 <= len_a && seed_codon_biophys14(ptr_a, p, len_a, kc)) sht.record_a(kc, p, MAX_SLOT_OCC);
+            if ((!sub_cne || (p & 1u) == 0u) && p + 15 <= len_a && seed_cne_slot15(ptr_a, p, len_a, kc)) {
+                sht.record_a(kc, p, MAX_SLOT_OCC);
             }
         }
     }
@@ -1622,7 +1663,10 @@ inline void rescue_syntenic_intron_slot(
             }
             ++mj;
         }
-        if (n_pb > 1u) std::sort(local_pbs, local_pbs + n_pb);
+        if (n_pb > 1u) {
+            std::sort(local_pbs, local_pbs + n_pb);
+            n_pb = static_cast<uint32_t>(std::unique(local_pbs, local_pbs + n_pb) - local_pbs);
+        }
         for (uint32_t q = 0; q < n_pb; ++q) {
             uint32_t pb = local_pbs[q];
             uint32_t qdiag = ((pa + len_b - pb) >> 3) + 2;
@@ -1636,14 +1680,14 @@ inline void rescue_syntenic_intron_slot(
                 uint32_t pla = pa - sh, plb = pb - sh;
                 uint32_t chk_l = std::min({32u, len_a - pla, len_b - plb});
                 uint32_t dm = 0;
-                if (chk_l >= 24 && score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dm) >= 980) {
+                if (chk_l >= 21 && score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dm) >= 920) {
                     triggered = true;
                 }
             }
 
             if (triggered) {
                 RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 440, true);
-                if (h.score >= 1120 && h.ea > h.sa + 24 && h.eb > h.sb + 24) {
+                if (h.score >= 1040 && h.ea > h.sa + 20 && h.eb > h.sb + 20) {
                     st.covered_until = h.ea;
                     dtbl.get(qdiag - 1).covered_until = std::max(dtbl.get(qdiag - 1).covered_until, h.ea);
                     dtbl.get(qdiag + 1).covered_until = std::max(dtbl.get(qdiag + 1).covered_until, h.ea);
@@ -1660,13 +1704,16 @@ inline void rescue_syntenic_intron_slot(
     std::vector<AlignSegment> cand_segs;
     chain_hsps_to_segments(
         hsps, ptr_a, ptr_b, tot_b, sa, sb, len_b,
-        ga.id, ctg_a, gb.id, ctg_b, strand, high_gc, 1280, 2, false, true, cand_segs, len_a
+        ga.id, ctg_a, gb.id, ctg_b, strand, high_gc, 1180, 2, false, false, cand_segs, len_a
     );
+    const uint64_t slot_area = static_cast<uint64_t>(len_a) * static_cast<uint64_t>(len_b);
+    const int32_t strong_sc = (slot_area <= 16000000ull) ? 1580 : 1750;
+    const int32_t exon_sc   = (slot_area <= 16000000ull) ? 1180 : 1340;
     for (auto& seg : cand_segs) {
         uint32_t spn = std::max(1u, std::min(seg.end_a - seg.start_a, seg.end_b - seg.start_b));
-        if (spn < 27u) continue;
-        // Require either strong chain score >= 1750 OR high-identity (>= 72%) spliced micro-exon / CNE!
-        if (seg.score >= 1750 || (seg.score >= 1320 && seg.matches * 100u >= seg.aln_len * 72u)) {
+        if (spn < 21u) continue;
+        uint32_t req_id = (spn < 27u) ? 72u : 66u;
+        if (seg.score >= strong_sc || (seg.score >= exon_sc && seg.matches * 100u >= seg.aln_len * req_id)) {
             out_rescued.push_back(std::move(seg));
         }
     }
