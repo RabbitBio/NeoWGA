@@ -37,11 +37,10 @@ inline void append_tiled_gpu_box(
         // Proportionally narrow B window when box is colinear (+6 kb margin) unless rescue mode
         uint32_t sub_sb = sb, sub_eb = eb;
         if (!is_rescue && len_b > TILE_A + 8192u) {
-            double f0 = static_cast<double>(cur_a - sa) / len_a;
-            double f1 = static_cast<double>(sub_ea - sa) / len_a;
-            if (strand == '-') { double t = 1.0 - f1; f1 = 1.0 - f0; f0 = t; }
-            uint32_t est_s = sb + static_cast<uint32_t>(f0 * len_b);
-            uint32_t est_e = sb + static_cast<uint32_t>(f1 * len_b);
+            uint64_t num0 = (strand == '+') ? static_cast<uint64_t>(cur_a - sa) : static_cast<uint64_t>(ea - sub_ea);
+            uint64_t num1 = (strand == '+') ? static_cast<uint64_t>(sub_ea - sa) : static_cast<uint64_t>(ea - cur_a);
+            uint32_t est_s = sb + static_cast<uint32_t>((num0 * len_b) / len_a);
+            uint32_t est_e = sb + static_cast<uint32_t>((num1 * len_b) / len_a);
             sub_sb = (est_s > 6000u && est_s - 6000u > sb) ? (est_s - 6000u) : sb;
             sub_eb = std::min(eb, est_e + 6000u);
         }

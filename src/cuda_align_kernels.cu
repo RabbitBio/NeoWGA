@@ -201,7 +201,7 @@ __device__ __forceinline__ void d_gapped_extend_end(
 
     if (best_sc >= 135 && best_i > 0 && best_j > 0) {
         out_da = best_i; out_db = best_j; out_gain = best_sc;
-        out_mat = static_cast<uint32_t>(min(best_i, best_j) * 0.74f);
+        out_mat = (min(best_i, best_j) * 74u) / 100u;
     }
 }
 
@@ -212,6 +212,8 @@ __device__ __forceinline__ bool d_is_masked_simple_repeat(const uint8_t* p) {
     return (b0 == b2 && b1 == b3) || (b0 == b3 && b1 == b4 && b2 == b5);
 }
 
+// 100% Warp-Schedule-Independent Deterministic Tiled Seed-and-Extend Kernel (48.0 KB Static Shared Memory)
+// Guarantees bit-for-bit identical RawHSP sets across 1..K GPUs, repeated runs, and AVX-512 CPU!
 __global__ void gpu_batch_align_boxes_kernel(
     const uint8_t* __restrict__ fwd_pool,
     const uint8_t* __restrict__ rc_pool,
@@ -230,9 +232,11 @@ __global__ void gpu_batch_align_boxes_kernel(
     const uint8_t* ptr_a = fwd_pool + task.off_a;
     const uint8_t* ptr_b = task.is_minus ? (rc_pool + task.off_b) : (fwd_pool + task.off_b);
 
-    __shared__ uint32_t s_table[8192];
-    __shared__ uint32_t s_diag_last[2048];
-    __shared__ uint32_t s_diag_cov[2048];
+    // Exact 48.0 KB (49,152 B) static shared memory layout:
+    __shared__ uint32_t s_table[8192];     // 32 KB: 1024 sets x 8 sorted ways ((off12 << 20) | sig20)
+    __shared__ uint32_t s_diag_cov[2048];  //  8 KB: box-global persistent ((qd_tag << 16) | cov_end)
+    __shared__ uint32_t s_diag_last[1024]; //  4 KB: tile-local max(pa + 1) from chunks < base_a
+    __shared__ uint32_t s_scratch[1024];   //  4 KB: chunk-local min(pa) / min((pa << 12) | off12)
 
     const bool high_gc = (task.high_gc != 0);
     const bool is_close = (task.is_close != 0);
@@ -245,32 +249,18 @@ __global__ void gpu_batch_align_boxes_kernel(
     constexpr uint32_t B_OVERLAP = 64u;
     const uint32_t b_stride = b_tile - B_OVERLAP;
 
-    auto insert_seed = [&](uint32_t full_key, uint32_t off_in_tile) {
-        uint32_t set_idx = ((full_key * 2654435761u) >> 22) & 1023u;
-        uint32_t sig20 = (full_key ^ (full_key >> 11)) & 0xFFFFFu;
-        if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
-        uint32_t packed = (sig20 << 12) | (off_in_tile & 0xFFFu);
-        uint32_t poison = (sig20 << 12) | 0xFFFu;
+    // Commutative & associative 8-stage atomicMin insertion network:
+    // Converges to the exact sorted 8 smallest ((off12 << 20) | sig20) entries regardless of warp order!
+    auto insert_seed_sorted = [&](uint32_t set_idx, uint32_t entry) {
         uint32_t base = set_idx << 3;
-        int same_cnt = 0;
-        int first_w = -1;
+        uint32_t cur = entry;
         #pragma unroll
         for (int w = 0; w < 8; ++w) {
-            uint32_t prev = atomicCAS(&s_table[base + w], 0xFFFFFFFFu, packed);
-            if (prev == 0xFFFFFFFFu) break;
-            if ((prev >> 12) == sig20) {
-                if ((prev & 0xFFFu) == 0xFFFu) break;
-                if (first_w < 0) first_w = w;
-                if (++same_cnt >= 4) {
-                    atomicExch(&s_table[base + first_w], poison);
-                    break;
-                }
-            }
+            if (cur == 0xFFFFFFFFu) break;
+            cur = max(cur, atomicMin(&s_table[base + w], cur));
         }
     };
 
-    // Persist `s_diag_cov` across ALL B-tiles of this box using box-global diagonal coordinates
-    // so multi-kb HSPs extended in tile k are never re-extended in tiles k+1, k+2, ...!
     for (uint32_t i = threadIdx.x; i < 2048; i += blockDim.x) {
         s_diag_cov[i] = 0u;
     }
@@ -280,30 +270,70 @@ __global__ void gpu_batch_align_boxes_kernel(
         if (tile_len < 24) break;
 
         for (uint32_t i = threadIdx.x; i < 8192; i += blockDim.x) s_table[i] = 0xFFFFFFFFu;
-        for (uint32_t i = threadIdx.x; i < 2048; i += blockDim.x) {
-            s_diag_last[i] = 0u;
-        }
+        for (uint32_t i = threadIdx.x; i < 1024; i += blockDim.x) s_diag_last[i] = 0u;
         __syncthreads();
 
         uint32_t step_b = is_rescue ? 2u : 1u;
         for (uint32_t off = threadIdx.x * step_b; off + 22 <= tile_len; off += blockDim.x * step_b) {
             uint32_t gp = b_start + off;
             if (d_is_masked_simple_repeat(ptr_b + gp)) continue;
-            uint32_t k = 0;
+            uint32_t bkeys[3];
+            int nbk = 0;
             if (is_close) {
-                if (d_seed_close_syncmer(ptr_b + b_start, off, tile_len, k)) insert_seed(k, off);
-                if ((off & 1u) == 0u) {
-                    uint32_t kc = 0;
-                    if (d_seed_codon_t3(ptr_b + b_start, off, tile_len, kc)) insert_seed(kc, off);
-                }
+                if (d_seed_close_syncmer(ptr_b + b_start, off, tile_len, bkeys[nbk])) ++nbk;
+                if ((off & 1u) == 0u && d_seed_codon_t3(ptr_b + b_start, off, tile_len, bkeys[nbk])) ++nbk;
             } else {
-                if (d_seed_reg_t1(ptr_b + b_start, off, tile_len, k)) insert_seed(k, off);
+                if (d_seed_reg_t1(ptr_b + b_start, off, tile_len, bkeys[nbk])) ++nbk;
                 if (!is_rescue) {
-                    uint32_t k2 = 0;
-                    if (d_seed_reg_t2(ptr_b + b_start, off, tile_len, k2)) insert_seed(k2, off);
-                    uint32_t k3 = 0;
-                    if (d_seed_codon_t3(ptr_b + b_start, off, tile_len, k3)) insert_seed(k3, off);
+                    if (d_seed_reg_t2(ptr_b + b_start, off, tile_len, bkeys[nbk])) ++nbk;
+                    if (d_seed_codon_t3(ptr_b + b_start, off, tile_len, bkeys[nbk])) ++nbk;
                 }
+            }
+            uint32_t seen_set[3];
+            uint32_t seen_ent[3];
+            int n_uniq = 0;
+            for (int m = 0; m < nbk; ++m) {
+                uint32_t fk = bkeys[m];
+                uint32_t set_idx = ((fk * 2654435761u) >> 22) & 1023u;
+                uint32_t sig20 = (fk ^ (fk >> 11)) & 0xFFFFFu;
+                if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
+                uint32_t ent = (off << 20) | sig20;
+                bool dup = false;
+                for (int q = 0; q < n_uniq; ++q) {
+                    if (seen_set[q] == set_idx && seen_ent[q] == ent) { dup = true; break; }
+                }
+                if (!dup) {
+                    seen_set[n_uniq] = set_idx;
+                    seen_ent[n_uniq] = ent;
+                    ++n_uniq;
+                    insert_seed_sorted(set_idx, ent);
+                }
+            }
+        }
+        __syncthreads();
+
+        // Deterministic post-sort repeat-key poisoning (>= 4 copies in set) & compaction (4 sets per thread, 0 atomics)
+        for (uint32_t s = threadIdx.x; s < 1024u; s += blockDim.x) {
+            uint32_t base = s << 3;
+            uint32_t row[8], out_row[8];
+            #pragma unroll
+            for (int w = 0; w < 8; ++w) row[w] = s_table[base + w];
+            if (row[3] == 0xFFFFFFFFu) continue; // < 4 items in set -> impossible to have >= 4 copies!
+            int out_w = 0;
+            #pragma unroll
+            for (int w = 0; w < 8; ++w) {
+                uint32_t e = row[w];
+                if (e == 0xFFFFFFFFu) break;
+                uint32_t sig = e & 0xFFFFFu;
+                int cnt = 0;
+                #pragma unroll
+                for (int u = 0; u < 8; ++u) {
+                    if (row[u] != 0xFFFFFFFFu && (row[u] & 0xFFFFFu) == sig) ++cnt;
+                }
+                if (cnt < 4) out_row[out_w++] = e;
+            }
+            for (int w = 0; w < 8; ++w) {
+                s_table[base + w] = (w < out_w) ? out_row[w] : 0xFFFFFFFFu;
             }
         }
         __syncthreads();
@@ -311,8 +341,10 @@ __global__ void gpu_batch_align_boxes_kernel(
         uint32_t step_a = is_rescue ? 2u : 1u;
         for (uint32_t base_a = 0; base_a + 22 <= task.len_a; base_a += blockDim.x * step_a) {
             uint32_t pa = base_a + threadIdx.x * step_a;
-            bool skip_low_comp_a = (pa + 22 <= task.len_a) && d_is_masked_simple_repeat(ptr_a + pa);
-            if (pa + 22 <= task.len_a && !skip_low_comp_a) {
+            uint16_t my_hits[12]; // bits [0..11] = off_b_tile, bit 12 = is_codon_t3 (max 3*3 = 9 hits!)
+            int n_hits = 0;
+
+            if (pa + 22 <= task.len_a && !d_is_masked_simple_repeat(ptr_a + pa)) {
                 uint32_t keys[3];
                 int n_keys = 0;
                 if (is_close) {
@@ -328,6 +360,7 @@ __global__ void gpu_batch_align_boxes_kernel(
 
                 for (int ki = 0; ki < n_keys; ++ki) {
                     uint32_t fk = keys[ki];
+                    bool kt3 = (!is_close && !is_rescue && ((fk >> 20) == 2u));
                     uint32_t set_idx = ((fk * 2654435761u) >> 22) & 1023u;
                     uint32_t sig20 = (fk ^ (fk >> 11)) & 0xFFFFFu;
                     if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
@@ -337,122 +370,191 @@ __global__ void gpu_batch_align_boxes_kernel(
                     for (int w = 0; w < 8; ++w) {
                         uint32_t entry = s_table[tbase + w];
                         if (entry == 0xFFFFFFFFu) break;
-                        if ((entry >> 12) != sig20) continue;
+                        if ((entry & 0xFFFFFu) != sig20) continue;
+                        uint16_t off_b = static_cast<uint16_t>(entry >> 20);
+                        int found = -1;
+                        for (int q = 0; q < n_hits; ++q) {
+                            if ((my_hits[q] & 0xFFFu) == off_b) { found = q; break; }
+                        }
+                        if (found >= 0) {
+                            if (kt3) my_hits[found] |= (1u << 12);
+                        } else if (n_hits < 12) {
+                            my_hits[n_hits++] = off_b | (kt3 ? static_cast<uint16_t>(1u << 12) : 0u);
+                        }
+                    }
+                }
+                // Deterministic insertion sort by off_b
+                for (int i = 1; i < n_hits; ++i) {
+                    uint16_t v = my_hits[i];
+                    int j = i - 1;
+                    while (j >= 0 && (my_hits[j] & 0xFFFu) > (v & 0xFFFu)) {
+                        my_hits[j + 1] = my_hits[j];
+                        --j;
+                    }
+                    my_hits[j + 1] = v;
+                }
+            }
 
-                        uint32_t off_b_tile = entry & 0xFFFu;
-                        if (off_b_tile == 0xFFFu) break; // high-copy repeat poisoned in this tile!
-                        uint32_t pb = b_start + off_b_tile;
-                        uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
-                        uint32_t dslot = raw_qd % 2042u + 2u;
+            if (!__syncthreads_or(n_hits > 0)) continue;
+
+            // Phase 1: Record exact smallest `pa` in current chunk per diagonal bucket `dslot`
+            #pragma unroll
+            for (uint32_t i = threadIdx.x; i < 1024u; i += blockDim.x) s_scratch[i] = 0xFFFFFFFFu;
+            __syncthreads();
+
+            for (int h = 0; h < n_hits; ++h) {
+                uint32_t pb = b_start + (my_hits[h] & 0xFFFu);
+                uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
+                uint32_t dslot = raw_qd % 1018u + 2u;
+                atomicMin(&s_scratch[dslot], pa);
+            }
+            __syncthreads();
+
+            // Phase 2: Read-only deterministic trigger evaluation
+            uint16_t trig_mask = 0u;
+            for (int h = 0; h < n_hits; ++h) {
+                uint32_t off_b = my_hits[h] & 0xFFFu;
+                bool is_codon_t3 = (my_hits[h] >> 12) != 0;
+                uint32_t pb = b_start + off_b;
+                uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
+                uint32_t dslot_cov = raw_qd % 2042u + 2u;
+                uint32_t qd_tag = (raw_qd / 2042u) + 1u;
+
+                uint32_t cur_cov = s_diag_cov[dslot_cov];
+                if ((cur_cov >> 16) == qd_tag) {
+                    uint32_t cov_end = cur_cov & 0xFFFFu;
+                    if (pa < cov_end && cov_end <= pa + 1200u) continue;
+                }
+
+                uint32_t dslot = raw_qd % 1018u + 2u;
+                bool trig = is_close;
+                if (!trig) {
+                    auto check_ds = [&](uint32_t ds) -> bool {
+                        uint32_t prev_p1 = s_diag_last[ds];
+                        if (prev_p1 > 0u) {
+                            uint32_t d0 = pa - (prev_p1 - 1u);
+                            if (d0 >= 3u && d0 <= 280u) return true;
+                        }
+                        uint32_t first_pa = s_scratch[ds];
+                        if (first_pa < pa) {
+                            uint32_t d1 = pa - first_pa;
+                            if (d1 >= 3u && d1 <= 280u) return true;
+                        }
+                        return false;
+                    };
+                    trig = check_ds(dslot);
+                    if (!trig && !is_rescue) {
+                        trig = check_ds(dslot - 1u) || check_ds(dslot + 1u);
+                    }
+                    if (!trig && !is_rescue) {
+                        uint32_t sh = min(12u, min(pa, pb));
+                        uint32_t pla = pa - sh, plb = pb - sh;
+                        uint32_t cl = min(is_codon_t3 ? 38u : 48u, min(task.len_a - pla, task.len_b - plb));
+                        int32_t req = is_codon_t3 ? 1040 : 1140;
+                        if (cl >= 32u && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= req) {
+                            trig = true;
+                        }
+                    }
+                }
+
+                if (trig) {
+                    uint32_t sh = min(12u, min(pa, pb));
+                    uint32_t pla = pa - sh, plb = pb - sh;
+                    uint32_t cl = min(44u, min(task.len_a - pla, task.len_b - plb));
+                    if (cl >= 22u && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= 440) {
+                        trig_mask |= static_cast<uint16_t>(1u << h);
+                    }
+                }
+            }
+
+            // Phase 3: Elect unique smallest (pa, off_b) winner per diagonal bucket & extend in parallel
+            if (__syncthreads_or(trig_mask != 0u)) {
+                #pragma unroll
+                for (uint32_t i = threadIdx.x; i < 1024u; i += blockDim.x) s_scratch[i] = 0xFFFFFFFFu;
+                __syncthreads();
+
+                for (int h = 0; h < n_hits; ++h) {
+                    if (!(trig_mask & (1u << h))) continue;
+                    uint32_t off_b = my_hits[h] & 0xFFFu;
+                    uint32_t pb = b_start + off_b;
+                    uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
+                    uint32_t dslot = raw_qd % 1018u + 2u;
+                    atomicMin(&s_scratch[dslot], (pa << 12) | off_b);
+                }
+                __syncthreads();
+
+                for (int h = 0; h < n_hits; ++h) {
+                    if (!(trig_mask & (1u << h))) continue;
+                    uint32_t off_b = my_hits[h] & 0xFFFu;
+                    uint32_t pb = b_start + off_b;
+                    uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
+                    uint32_t dslot = raw_qd % 1018u + 2u;
+                    if (s_scratch[dslot] != ((pa << 12) | off_b)) continue;
+
+                    int32_t cur = 0, best_l = 0;
+                    uint32_t le = 0, ble = 0, lm = 0, blm = 0;
+                    while (pa > le && pb > le) {
+                        ++le;
+                        uint8_t ba = d_base(ptr_a[pa - le]), bb = d_base(ptr_b[pb - le]);
+                        if (ba >= 4 || bb >= 4) break;
+                        uint8_t x = ba ^ bb;
+                        if (x == 0) { cur += m_sc; ++lm; }
+                        else cur += (x == 2) ? -10 : -90;
+                        if (cur > best_l) { best_l = cur; ble = le; blm = lm; }
+                        else if (best_l - cur > xdrop) break;
+                    }
+                    cur = 0;
+                    int32_t best_r = 0;
+                    uint32_t re = 0, bre = 0, rm = 0, brm = 0;
+                    while (pa + re < task.len_a && pb + re < task.len_b) {
+                        uint8_t ba = d_base(ptr_a[pa + re]), bb = d_base(ptr_b[pb + re]);
+                        if (ba >= 4 || bb >= 4) break;
+                        ++re;
+                        uint8_t x = ba ^ bb;
+                        if (x == 0) { cur += m_sc; ++rm; }
+                        else cur += (x == 2) ? -10 : -90;
+                        if (cur > best_r) { best_r = cur; bre = re; brm = rm; }
+                        else if (best_r - cur > xdrop) break;
+                    }
+
+                    uint32_t hsa = pa - ble, hea = pa + bre;
+                    uint32_t hsb = pb - ble, heb = pb + bre;
+                    int32_t hsc = best_l + best_r;
+                    uint32_t hmat = blm + brm;
+
+                    if (hsc >= 850) {
+                        uint32_t lda, ldb, lgm; int32_t lsc;
+                        d_gapped_extend_end(ptr_a + hsa, hsa, ptr_b + hsb, hsb, -1, high_gc, lda, ldb, lsc, lgm);
+                        hsa -= lda; hsb -= ldb; hsc += lsc; hmat += lgm;
+
+                        uint32_t rda, rdb, rgm; int32_t rsc;
+                        d_gapped_extend_end(ptr_a + hea, task.len_a - hea, ptr_b + heb, task.len_b - heb, +1, high_gc, rda, rdb, rsc, rgm);
+                        hea += rda; heb += rdb; hsc += rsc; hmat += rgm;
+                    }
+
+                    if (hsc >= min_hsp) {
+                        uint32_t dslot_cov = raw_qd % 2042u + 2u;
                         uint32_t qd_tag = (raw_qd / 2042u) + 1u;
-
-                        uint32_t cur_cov = s_diag_cov[dslot];
-                        if ((cur_cov >> 16) == qd_tag) {
-                            uint32_t cov_end = cur_cov & 0xFFFFu;
-                            if (pa < cov_end && cov_end <= pa + 1200u) continue;
-                        }
-
-                        uint32_t old_p0 = atomicMax(&s_diag_last[dslot], pa + 1u);
-                        bool trig = is_close;
-                        if (!trig) {
-                            if (old_p0 > 0) {
-                                int d0 = abs(static_cast<int>(pa) - static_cast<int>(old_p0 - 1u));
-                                if (d0 >= 3 && d0 <= 280) trig = true;
-                            }
-                            if (!trig && !is_rescue) {
-                                uint32_t p_m1 = s_diag_last[dslot - 1];
-                                if (p_m1 > 0) {
-                                    int dm = abs(static_cast<int>(pa) - static_cast<int>(p_m1 - 1u));
-                                    if (dm >= 3 && dm <= 280) trig = true;
-                                }
-                                uint32_t p_p1 = s_diag_last[dslot + 1];
-                                if (!trig && p_p1 > 0) {
-                                    int dp1 = abs(static_cast<int>(pa) - static_cast<int>(p_p1 - 1u));
-                                    if (dp1 >= 3 && dp1 <= 280) trig = true;
-                                }
-                            }
-                            if (!trig && !is_rescue) {
-                                bool is_codon_t3 = ((fk >> 20) == 2u);
-                                uint32_t sh = min(12u, min(pa, pb));
-                                uint32_t pla = pa - sh, plb = pb - sh;
-                                uint32_t cl = min(is_codon_t3 ? 38u : 48u, min(task.len_a - pla, task.len_b - plb));
-                                int32_t req = is_codon_t3 ? 1040 : 1140;
-                                if (cl >= 32 && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= req) {
-                                    trig = true;
-                                }
-                            }
-                        }
-
-                        if (trig) {
-                            uint32_t sh = min(12u, min(pa, pb));
-                            uint32_t pla = pa - sh, plb = pb - sh;
-                            uint32_t cl = min(44u, min(task.len_a - pla, task.len_b - plb));
-                            if (cl >= 22 && d_score_window_hoxd55(ptr_a + pla, ptr_b + plb, cl, high_gc) >= 440) {
-                                // Claim [pa, pa + 24) on `s_diag_cov[dslot]` BEFORE X-drop + gapped DP so ~25 intra-warp
-                                // threads hitting the same conserved exon/UCE diagonal do not all run identical DP & PCIe writes!
-                                uint32_t claim_cov = (qd_tag << 16) | min(65535u, pa + 24u);
-                                uint32_t prev_cov = atomicMax(&s_diag_cov[dslot], claim_cov);
-                                if ((prev_cov >> 16) == qd_tag) {
-                                    uint32_t p_end = prev_cov & 0xFFFFu;
-                                    if (pa < p_end && p_end <= pa + 1200u) continue;
-                                }
-
-                                int32_t cur = 0, best_l = 0;
-                                uint32_t le = 0, ble = 0, lm = 0, blm = 0;
-                                while (pa > le && pb > le) {
-                                    ++le;
-                                    uint8_t ba = d_base(ptr_a[pa - le]), bb = d_base(ptr_b[pb - le]);
-                                    if (ba >= 4 || bb >= 4) break;
-                                    uint8_t x = ba ^ bb;
-                                    if (x == 0) { cur += m_sc; ++lm; }
-                                    else cur += (x == 2) ? -10 : -90;
-                                    if (cur > best_l) { best_l = cur; ble = le; blm = lm; }
-                                    else if (best_l - cur > xdrop) break;
-                                }
-                                cur = 0;
-                                int32_t best_r = 0;
-                                uint32_t re = 0, bre = 0, rm = 0, brm = 0;
-                                while (pa + re < task.len_a && pb + re < task.len_b) {
-                                    uint8_t ba = d_base(ptr_a[pa + re]), bb = d_base(ptr_b[pb + re]);
-                                    if (ba >= 4 || bb >= 4) break;
-                                    ++re;
-                                    uint8_t x = ba ^ bb;
-                                    if (x == 0) { cur += m_sc; ++rm; }
-                                    else cur += (x == 2) ? -10 : -90;
-                                    if (cur > best_r) { best_r = cur; bre = re; brm = rm; }
-                                    else if (best_r - cur > xdrop) break;
-                                }
-
-                                uint32_t hsa = pa - ble, hea = pa + bre;
-                                uint32_t hsb = pb - ble, heb = pb + bre;
-                                int32_t hsc = best_l + best_r;
-                                uint32_t hmat = blm + brm;
-
-                                if (hsc >= 850) {
-                                    uint32_t lda, ldb, lgm; int32_t lsc;
-                                    d_gapped_extend_end(ptr_a + hsa, hsa, ptr_b + hsb, hsb, -1, high_gc, lda, ldb, lsc, lgm);
-                                    hsa -= lda; hsb -= ldb; hsc += lsc; hmat += lgm;
-
-                                    uint32_t rda, rdb, rgm; int32_t rsc;
-                                    d_gapped_extend_end(ptr_a + hea, task.len_a - hea, ptr_b + heb, task.len_b - heb, +1, high_gc, rda, rdb, rsc, rgm);
-                                    hea += rda; heb += rdb; hsc += rsc; hmat += rgm;
-                                }
-
-                                if (hsc >= min_hsp) {
-                                    uint32_t packed_cov = (qd_tag << 16) | min(65535u, hea);
-                                    atomicMax(&s_diag_cov[dslot], packed_cov);
-                                    atomicMax(&s_diag_cov[dslot - 1], packed_cov);
-                                    atomicMax(&s_diag_cov[dslot + 1], packed_cov);
-                                    uint32_t out_idx = atomicAdd(d_hsp_count, 1u);
-                                    if (out_idx < max_hsps) {
-                                        out_hsps[out_idx] = DevRawHSP{box_id, hsa, hea, hsb, heb, hsc, hmat};
-                                    }
-                                }
-                            }
+                        uint32_t packed_cov = (qd_tag << 16) | min(65535u, hea);
+                        atomicMax(&s_diag_cov[dslot_cov], packed_cov);
+                        atomicMax(&s_diag_cov[dslot_cov - 1u], packed_cov);
+                        atomicMax(&s_diag_cov[dslot_cov + 1u], packed_cov);
+                        uint32_t out_idx = atomicAdd(d_hsp_count, 1u);
+                        if (out_idx < max_hsps) {
+                            out_hsps[out_idx] = DevRawHSP{box_id, hsa, hea, hsb, heb, hsc, hmat};
                         }
                     }
                 }
             }
+
+            // Phase 4: Commit max(pa + 1) of all hits in current chunk into `s_diag_last`
+            for (int h = 0; h < n_hits; ++h) {
+                uint32_t pb = b_start + (my_hits[h] & 0xFFFu);
+                uint32_t raw_qd = (pa + task.len_b - pb) >> (is_close ? 2 : 3);
+                uint32_t dslot = raw_qd % 1018u + 2u;
+                atomicMax(&s_diag_last[dslot], pa + 1u);
+            }
+            __syncthreads();
         }
         __syncthreads();
     }

@@ -18,28 +18,32 @@
    - Eliminates Progressive Cactus's rigid binary guide tree (which suffers severe Incomplete Lineage Sorting loss across Neoaves) without falling into $O(N^2)$ all-pairs scaling.
    - Automatically elects $R \le 24$ high-contiguity clade medoids from bottom-8192 min-hash sketches and builds $|E_{\text{sparse}}| = O(N)$ directed synteny chains using Chiba-Nishizeki bounded-arborescence orientation (out-degree $\le 27$), 512-bucket intra-pair parallel chaining, zero-allocation streaming pillar merge (`17.7×` faster Stage 1, `-38%` Peak RSS), NCBI AGP scaffold-gap unshadowing, and `33-bit` Pass 1.5 short-contig (`<= 95 kb`) rescue.
 
-3. **Stage 2 (`Homology Engine`) — Double-Buffered CPU+GPU Wave Pipeline, Conservation-Aware `sm_86` CUDA & L2-Resident `O(L)` Seed Chaining**
-   - Routes `< 13.5%` intra-order pairs to fast Open Syncmers (`k=13`) and `>= 13.5%` inter-order twilight pairs to the **3-Template Conservation Suite** (`T1/T2` regulatory `R/Y` spaced seeds + `T3` 12-bp codon-wobble seed + `qdiag±1` micro-indel coupling + stack-resident banded affine-gap X-drop extension + syntenic intron-slot micro-exon rescue).
-   - Overlaps multi-GPU waves (`48 KB` on-chip Shared-Memory tiled kernel with intra-warp/cross-tile diagonal dedup, repeat-key poisoning, and persistent pinned DMA buffers) asynchronously with OpenMP AVX-512 CPU chaining backed by an $O(L)$ L2-resident open-addressed `L2SeedHashTable`.
+3. **Stage 2 (`Homology Engine`) — Bit-Exact Deterministic Multi-GPU (`sm_86`) & AVX-512 SIMD Hybrid Engine**
+   - Routes `< 13.5%` intra-order pairs to fast Open Syncmers (`k=13`) and `>= 13.5%` inter-order twilight pairs to the **3-Template Conservation Suite** (`T1/T2` regulatory `R/Y` spaced seeds + `T3` 12-bp codon-wobble seed + `qdiag±1` micro-indel coupling + banded affine-gap X-drop extension + syntenic intron-slot micro-exon rescue).
+   - **100% Bit-for-Bit Deterministic Equivalence (`SHA-256` Verified)**: Multi-GPU (`48 KB` static Shared-Memory kernel using an 8-stage commutative `atomicMin` sorting network + `__syncthreads_or` early-skip) and x86-64 CPU (`16`-lane AVX-512 batch seed extraction + single-instruction `__m256i` 8-way CAM probe + AVX-512 prefix-scan X-drop/DP) produce **cryptographically byte-identical `.maf` outputs** regardless of CPU vs. GPU backend or GPU count (`1..K` GPUs).
 
-4. **Stage 3 (`Block-MSA & HAL-Free .avmsa`) — Two-Tier Haplotype-Collapsed Löytynoja-Goldman MSA & Instant Reprojection**
-   - Collapses identical haplotypes losslessly and aligns intra-clade haplotypes in $O(U \cdot L)$ via backward column-map projection, followed by top-level weighted `ProfCol` anti-ILS UPGMA and two-pass leave-one-cluster-out iterative refinement ($O(1)$ wrt $N$).
+4. **Stage 3 (`Block-MSA & HAL-Free .avmsa`) — AVX-512 Vectorized Two-Tier Haplotype-Collapsed Löytynoja-Goldman MSA & Instant Reprojection**
+   - Collapses identical haplotypes losslessly and aligns intra-clade haplotypes in $O(U \cdot L)$ via backward column-map projection, followed by top-level weighted `ProfCol` anti-ILS UPGMA and two-pass leave-one-cluster-out iterative refinement ($O(1)$ wrt $N$), accelerated `4×` via 16-lane AVX-512 Kogge-Stone max-plus scans and exact `M32` division-free Sum-of-Pairs scoring.
    - Emits standard UCSC `MAF` + a binary `.avmsa` coordinate index supporting **`< 1 ms` random-access locus slicing** (`neo_wga query`), **arbitrary target-reference whole-genome reprojection** (`neo_wga reproject --ref`), and **instant pairwise / all-to-all MAF export** (`neo_wga reproject --pair / --all-pairs`) with **zero HDF5 HAL dependency**.
 
 ---
 
 ## Headline Benchmark vs. Progressive Cactus v4.0.0 (`10` Real Avian Genomes, `11.19 Gb`)
 
-| Metric (`11,194,017,386 bp`, `297,850` scaffolds) | `Progressive Cactus v4.0.0` (`72C`) | **`NeoWGA v2.2` (`72C CPU`)** | **`NeoWGA v2.2` (`3× RTX A6000`)** |
+Both `NeoWGA v2.3` backends (`72C AVX-512 CPU` and `3× RTX A6000`) produce **100% byte-for-byte identical `.maf` outputs** (`SHA-256: 81650124d6a8e9e013e94e4970672d0950426134d960f4eb8aec8caf481bb2da` across `17.36 GB` / `15,587,016` blocks):
+
+| Metric (`11,194,017,386 bp`, `297,850` scaffolds) | `Progressive Cactus v4.0.0` (`72C`) | **`NeoWGA v2.3` (`72C AVX-512 CPU`)** | **`NeoWGA v2.3` (`3× RTX A6000`)** |
 | :--- | :---: | :---: | :---: |
-| **Core WGA+MSA Wall Time** | `17.31 h` (`62,308 s`) | **`25.80 min` (`1,548 s`, `40.3×` faster)** | **`26.91 min` (`1,615 s`, `38.6×` faster)** |
-| **Peak RSS Memory** | — | **`101.27 GB`** | **`101.38 GB`** |
-| **Total Unique Aligned Genome** | `8,469.05 Mb` (`75.66%`) | **`9,288.09 Mb` (`82.97%`)** | **`9,377.38 Mb` (`83.77%`)** |
-| **NCBI RefSeq `1-to-1` CDS Ortholog Precision** | `99.24%` | **`99.75%`** | **`99.78%`** |
-| **Paralog Gene FDR (Lower = Better)** | `0.757%` | **`0.247%` (`3.07×` lower)** | **`0.224%` (`3.38×` lower)** |
-| **Strict `1-to-1` Orthologous Genes (`101,423`)** | `95.89%` (`97,256`) | **`95.12%` (`96,477`)** | **`95.31%` (`96,668`)** |
-| **UCSC 77-Vertebrate CNE / `UCNE700` Recall** | `93.20%` / `96.39%` | **`93.44%` / `96.53%`** | **`93.42%` / `96.54%`** |
-| **In-Frame Codon Phase Accuracy** | `99.69%` | **`99.46%`** | **`99.54%`** |
+| **Core WGA+MSA Wall Time** | `17.31 h` (`62,308 s`) | **`13.15 min` (`789 s`, `79.0×` faster)** | **`12.32 min` (`739 s`, `84.3×` faster)** |
+| **Warm End-to-End (incl. Load + Export)** | `17.31 h` (`62,308 s`) | **`14.95 min` (`897 s`)** | **`14.05 min` (`843 s`)** |
+| **Peak RSS Memory** | — | **`101.30 GB`** | **`101.32 GB`** |
+| **Output `.maf` `SHA-256` Equivalence** | — | **`81650124...` (100% Bit-Identical)** | **`81650124...` (100% Bit-Identical)** |
+| **Total Unique Aligned Genome** | `8,469.05 Mb` (`75.66%`) | **`9,377.29 Mb` (`83.77%`)** | **`9,377.29 Mb` (`83.77%`)** |
+| **NCBI RefSeq `1-to-1` CDS Ortholog Precision** | `99.24%` | **`99.77%`** | **`99.77%`** |
+| **Paralog Gene FDR (Lower = Better)** | `0.757%` | **`0.226%` (`3.35×` lower)** | **`0.226%` (`3.35×` lower)** |
+| **Strict `1-to-1` Orthologous Genes (`101,423`)** | `95.89%` (`97,256`) | **`95.36%` (`96,721`)** | **`95.36%` (`96,721`)** |
+| **UCSC 77-Vertebrate CNE / `UCNE700` Recall** | `93.20%` / `96.39%` | **`93.42%` / `96.54%`** | **`93.42%` / `96.54%`** |
+| **In-Frame Codon Phase Accuracy** | `99.69%` | **`99.54%`** | **`99.54%`** |
 
 ---
 

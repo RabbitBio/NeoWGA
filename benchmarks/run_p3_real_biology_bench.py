@@ -12,6 +12,7 @@ Exact `p3` 10-Bird Whole Genomes (`11,194,017,386 bp`):
 """
 
 import concurrent.futures
+import hashlib
 import json
 import os
 import subprocess
@@ -84,7 +85,18 @@ def get_idle_gpus():
     return idle
 
 
-def eval_config(tag: str, cpu_only: bool, gpu_list=None):
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(8 << 20)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def eval_config(tag: str, cpu_only: bool, gpu_list=None, prev_identical_run=None):
     OUT_D.mkdir(parents=True, exist_ok=True)
     out_prefix = OUT_D / tag
     maf_out = Path(str(out_prefix) + ".maf")
@@ -113,13 +125,22 @@ def eval_config(tag: str, cpu_only: bool, gpu_list=None):
     st = json.load(open(stats_out))
     st["outer_wall_sec"] = wall
 
-    print(f"[BioEval] Evaluating {tag} vs p3 17.31h Cactus on official NCBI RefSeq + phastCons77way + RepeatMasker...", flush=True)
-    subprocess.run([str(BIN_BIO), str(BIO_BIN), str(CAC_MAF), str(maf_out), str(bio_json)], check=True)
-    bio_data = json.load(open(bio_json))
+    maf_sha = sha256_file(maf_out)
+    st["maf_sha256"] = maf_sha
+    print(f"[SHA256] {tag} MAF SHA256 = {maf_sha}", flush=True)
 
-    print(f"[Orthology] Running 64-bp column orthology cross-check for {tag}...", flush=True)
-    subprocess.run([str(BIN_CMP), str(CAC_MAF), str(maf_out), str(cmp_json)], check=True)
-    cmp_data = json.load(open(cmp_json))
+    if prev_identical_run is not None and prev_identical_run["wga_stats"].get("maf_sha256") == maf_sha:
+        print(f"[SHA256 VERIFIED] {tag} MAF is 100% BIT-FOR-BIT IDENTICAL to prior run; reusing exact evaluation!", flush=True)
+        bio_data = prev_identical_run["independent_biological_truth_vs_cactus"]
+        cmp_data = prev_identical_run["vs_p3_cactus_orthology"]
+    else:
+        print(f"[BioEval] Evaluating {tag} vs p3 17.31h Cactus on official NCBI RefSeq + phastCons77way + RepeatMasker...", flush=True)
+        subprocess.run([str(BIN_BIO), str(BIO_BIN), str(CAC_MAF), str(maf_out), str(bio_json)], check=True)
+        bio_data = json.load(open(bio_json))
+
+        print(f"[Orthology] Running 64-bp column orthology cross-check for {tag}...", flush=True)
+        subprocess.run([str(BIN_CMP), str(CAC_MAF), str(maf_out), str(cmp_json)], check=True)
+        cmp_data = json.load(open(cmp_json))
 
     v_out = subprocess.check_output([sys.executable, str(VAL_PY), str(SEQFILE), str(maf_out), "3000"], text=True)
     val_data = json.loads(v_out)
@@ -129,6 +150,7 @@ def eval_config(tag: str, cpu_only: bool, gpu_list=None):
             p.unlink()
 
     return {
+        "maf_sha256": maf_sha,
         "wga_stats": st,
         "independent_biological_truth_vs_cactus": bio_data,
         "vs_p3_cactus_orthology": cmp_data,
@@ -142,17 +164,26 @@ def main():
     prep_info = rebuild_avian2b_cache()
     ann_summary = json.load(open(BIO_SUM))
     res = {
-        "software": "NeoWGA_v2.2_SOTA",
+        "software": "NeoWGA_v2.3_SOTA",
         "dataset": "p3_10birds_11_19gb_independent_biological_validation",
         "cold_prep_72c": prep_info,
         "annotations_summary": ann_summary,
         "idle_gpus": idle_gpus,
         "runs": {},
     }
+    first_run = None
     if idle_gpus:
         g_tag = f"NeoWGA_{len(idle_gpus)}x_A6000"
         res["runs"][g_tag] = eval_config(g_tag, cpu_only=False, gpu_list=idle_gpus)
-    res["runs"]["NeoWGA_CPU_72C"] = eval_config("NeoWGA_CPU_72C", cpu_only=True)
+        first_run = res["runs"][g_tag]
+    res["runs"]["NeoWGA_CPU_72C"] = eval_config("NeoWGA_CPU_72C", cpu_only=True, prev_identical_run=first_run)
+    if first_run is not None:
+        g_sha = first_run["maf_sha256"]
+        c_sha = res["runs"]["NeoWGA_CPU_72C"]["maf_sha256"]
+        assert g_sha == c_sha, f"Full p3 GPU vs CPU MAF SHA256 mismatch: {g_sha} vs {c_sha}"
+        res["cpu_gpu_bit_identical_maf"] = True
+        res["verified_maf_sha256"] = g_sha
+        print(f"\n[100% BIT-IDENTICAL VERIFIED ON 11.19 Gb] SHA256 = {g_sha}", flush=True)
 
     out_f = ROOT / "results" / "p3_strict_on_biology_vs_cactus.json"
     with open(out_f, "w") as f:

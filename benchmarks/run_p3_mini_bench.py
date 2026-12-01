@@ -387,6 +387,15 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False):
     st = json.load(open(stats_out))
     bio = json.load(open(bio_json))
 
+    h_maf = hashlib.sha256()
+    with open(maf_out, "rb") as f_m:
+        while True:
+            blk = f_m.read(4 << 20)
+            if not blk:
+                break
+            h_maf.update(blk)
+    maf_sha256 = h_maf.hexdigest()
+
     for p in (maf_out, avmsa_out):
         if p.exists():
             p.unlink()
@@ -412,7 +421,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False):
         f"(Genes {neo_sp['taeGut2']['strict_1to1_genes_recovered']} vs Cac {cac_sp['taeGut2']['strict_1to1_genes_recovered']})",
         flush=True,
     )
-    return {"wga_wall_sec": wga_wall, "wga_stats": st, "bio": bio, "maf_val": val_json}
+    return {"wga_wall_sec": wga_wall, "maf_sha256": maf_sha256, "wga_stats": st, "bio": bio, "maf_val": val_json}
 
 
 def main():
@@ -428,6 +437,9 @@ def main():
     if args.both:
         out["gpu"] = run_eval(f"{args.tag}_gpu", rebuild_cache=args.rebuild_cache, cpu_only=False)
         out["cpu"] = run_eval(f"{args.tag}_cpu", rebuild_cache=False, cpu_only=True)
+        print(f"\n[SHA256 Check] GPU MAF={out['gpu']['maf_sha256']}\n[SHA256 Check] CPU MAF={out['cpu']['maf_sha256']}", flush=True)
+        assert out["gpu"]["maf_sha256"] == out["cpu"]["maf_sha256"], "GPU vs CPU MAF SHA256 MISMATCH!"
+        print("[VERIFIED] 100% Bit-for-Bit Identical MAF between Multi-GPU and 72C AVX-512 CPU!", flush=True)
     else:
         out["run"] = run_eval(args.tag, rebuild_cache=args.rebuild_cache, cpu_only=args.cpu_only)
 

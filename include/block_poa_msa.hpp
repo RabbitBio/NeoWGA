@@ -15,6 +15,9 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 #if defined(__unix__) || defined(__APPLE__)
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -94,6 +97,26 @@ inline std::vector<EditOp> banded_global_affine_nw(
         H_prev[d] = -(go + j * ge);
     }
 
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+    const __m512i v_neg   = _mm512_set1_epi32(NEG);
+    const __m512i v_goge  = _mm512_set1_epi32(go + ge);
+    const __m512i v_ge1   = _mm512_set1_epi32(1 * ge);
+    const __m512i v_ge2   = _mm512_set1_epi32(2 * ge);
+    const __m512i v_ge4   = _mm512_set1_epi32(4 * ge);
+    const __m512i v_ge8   = _mm512_set1_epi32(8 * ge);
+    const __m512i v_zero  = _mm512_setzero_si512();
+    const __m512i v_two   = _mm512_set1_epi32(2);
+    const __m512i v_four  = _mm512_set1_epi32(4);
+    const __m512i v_msc   = _mm512_set1_epi32(m_sc);
+    const __m512i v_neg10 = _mm512_set1_epi32(-10);
+    const __m512i v_neg50 = _mm512_set1_epi32(-50);
+    const __m512i v_neg90 = _mm512_set1_epi32(-90);
+    const __m512i v_c1    = _mm512_set1_epi32(1);
+    const __m512i v_c2    = _mm512_set1_epi32(2);
+    const __m512i v_c4    = _mm512_set1_epi32(4);
+    const __m512i v_c8    = _mm512_set1_epi32(8);
+#endif
+
     for (int i = 1; i <= static_cast<int>(len_h); ++i) {
         int d_lo = std::max(0, bw - i);
         int d_hi = std::min(W - 1, static_cast<int>(len_q) - i + bw);
@@ -101,7 +124,109 @@ inline std::vector<EditOp> banded_global_affine_nw(
         int32_t F = NEG;
         uint8_t bh = hub[i - 1];
 
-        for (int d = d_lo; d <= d_hi; ++d) {
+        int d = d_lo;
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        // Handle d == 0 or j == 0 scalar so SIMD body strictly has d >= 1, j >= 1, and d + 1 < W:
+        while (d <= d_hi && (d == 0 || band_j(i, d) == 0)) {
+            int j = band_j(i, d);
+            uint8_t tr = 0;
+            int32_t e_val = NEG;
+            if (d + 1 < W) {
+                int32_t open_e = H_prev[d + 1] - (go + ge);
+                int32_t ext_e  = E_col[d + 1] - ge;
+                if (ext_e >= open_e) { e_val = ext_e; tr |= 4u; }
+                else                 { e_val = open_e; }
+            }
+            E_col[d] = e_val;
+            if (j == 0) {
+                H_cur[d] = -(go + i * ge);
+                trace[i * W + d] = 1u | (i > 1 ? 4u : 0u);
+                F = NEG;
+                ++d;
+                continue;
+            }
+            int32_t f_val = NEG;
+            if (d > 0) {
+                int32_t open_f = H_cur[d - 1] - (go + ge);
+                int32_t ext_f  = F - ge;
+                if (ext_f >= open_f) { f_val = ext_f; tr |= 8u; }
+                else                 { f_val = open_f; }
+            }
+            F = f_val;
+            uint8_t bq = qry[j - 1];
+            int32_t sub = -50;
+            if (bh < 4 && bq < 4) {
+                uint8_t x = bh ^ bq;
+                sub = (x == 0) ? m_sc : ((x == 2) ? -10 : -90);
+            }
+            int32_t best = H_prev[d] + sub;
+            uint8_t h_dir = 0;
+            if (e_val > best) { best = e_val; h_dir = 1; }
+            if (f_val > best) { best = f_val; h_dir = 2; }
+            H_cur[d] = best;
+            trace[i * W + d] = tr | h_dir;
+            ++d;
+        }
+
+        const int simd_hi = std::min(d_hi, W - 2);
+        const __m512i v_bh = _mm512_set1_epi32(bh);
+        for (; d + 15 <= simd_hi; d += 16) {
+            int j0 = band_j(i, d); // >= 1
+            __m512i v_open_e = _mm512_sub_epi32(_mm512_loadu_si512(&H_prev[d + 1]), v_goge);
+            __m512i v_ext_e  = _mm512_sub_epi32(_mm512_loadu_si512(&E_col[d + 1]),  v_ge1);
+            __mmask16 m_ext_e = _mm512_cmpge_epi32_mask(v_ext_e, v_open_e);
+            __m512i v_e = _mm512_max_epi32(v_ext_e, v_open_e);
+            _mm512_storeu_si512(&E_col[d], v_e);
+
+            __m512i v_sub;
+            if (bh >= 4) {
+                v_sub = v_neg50;
+            } else {
+                __m512i v_bq = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(&qry[j0 - 1])));
+                __mmask16 q_val = _mm512_cmplt_epu32_mask(v_bq, v_four);
+                __m512i vx = _mm512_xor_si512(v_bq, v_bh);
+                __mmask16 is_m  = _mm512_cmpeq_epi32_mask(vx, v_zero) & q_val;
+                __mmask16 is_ts = _mm512_cmpeq_epi32_mask(vx, v_two)  & q_val;
+                v_sub = _mm512_mask_blend_epi32(q_val, v_neg50, v_neg90);
+                v_sub = _mm512_mask_blend_epi32(is_ts, v_sub, v_neg10);
+                v_sub = _mm512_mask_blend_epi32(is_m,  v_sub, v_msc);
+            }
+
+            __m512i v_diag = _mm512_add_epi32(_mm512_loadu_si512(&H_prev[d]), v_sub);
+            __mmask16 m_e_gt = _mm512_cmpgt_epi32_mask(v_e, v_diag);
+            __m512i v_he = _mm512_max_epi32(v_diag, v_e);
+
+            int32_t hc_prev0 = H_cur[d - 1];
+            int32_t f_prev0  = F;
+            int32_t f0 = std::max(hc_prev0 - (go + ge), f_prev0 - ge);
+
+            __m512i v_f = _mm512_alignr_epi32(_mm512_sub_epi32(v_he, v_goge), _mm512_set1_epi32(f0), 15);
+            v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 15), v_ge1));
+            v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 14), v_ge2));
+            v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 12), v_ge4));
+            v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 8),  v_ge8));
+
+            __mmask16 m_f_gt = _mm512_cmpgt_epi32_mask(v_f, v_he);
+            __m512i v_best = _mm512_max_epi32(v_he, v_f);
+            _mm512_storeu_si512(&H_cur[d], v_best);
+
+            __m512i v_hc_prev = _mm512_alignr_epi32(v_best, _mm512_set1_epi32(hc_prev0), 15);
+            __m512i v_f_prev  = _mm512_alignr_epi32(v_f,    _mm512_set1_epi32(f_prev0),  15);
+            __mmask16 m_ext_f = _mm512_cmpge_epi32_mask(_mm512_sub_epi32(v_f_prev, v_ge1), _mm512_sub_epi32(v_hc_prev, v_goge));
+
+            __m512i v_tr = _mm512_maskz_mov_epi32(m_e_gt, v_c1);
+            v_tr = _mm512_mask_mov_epi32(v_tr, m_f_gt, v_c2);
+            v_tr = _mm512_mask_or_epi32(v_tr, m_ext_e, v_tr, v_c4);
+            v_tr = _mm512_mask_or_epi32(v_tr, m_ext_f, v_tr, v_c8);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(&trace[i * W + d]), _mm512_cvtepi32_epi8(v_tr));
+
+            alignas(64) int32_t f_tmp[16];
+            _mm512_store_si512(f_tmp, v_f);
+            F = f_tmp[15];
+        }
+#endif
+
+        for (; d <= d_hi; ++d) {
             int j = band_j(i, d);
 
             uint8_t tr = 0;
@@ -257,31 +382,33 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
 
     // Gentle Conservation-Pinning Boundary Lock (+40 inside >=7-bp gap-free >=85%-conserved exon/UCE cores):
     // Repels splice-site edge wander without suppressing genuine 1-2 bp evolutionary micro-indels in CNEEs/introns!
-    auto build_pin_go = [&](const std::vector<ProfCol>& cols) -> std::vector<int32_t> {
+    static thread_local std::vector<uint8_t> is_cons_tls;
+    static thread_local std::vector<int32_t> go_A, go_B;
+    auto fill_pin_go = [&](const std::vector<ProfCol>& cols, std::vector<int32_t>& go_arr) {
         const size_t L = cols.size();
-        std::vector<uint8_t> is_cons(L, 0);
+        go_arr.assign(L, go_base);
+        if (cols[0].n_tot < 2u) return; // singleton cannot have n_base >= 2!
+        is_cons_tls.assign(L, 0);
         for (size_t c = 0; c < L; ++c) {
             const auto& pc = cols[c];
             if (pc.n_gap == 0 && pc.n_base >= 2u) {
                 uint32_t mx = std::max({pc.cnt[0], pc.cnt[1], pc.cnt[2], pc.cnt[3]});
-                if (mx * 20u >= pc.n_base * 17u) is_cons[c] = 1;
+                if (mx * 20u >= pc.n_base * 17u) is_cons_tls[c] = 1;
             }
         }
-        std::vector<int32_t> go_arr(L, go_base);
         for (size_t c = 0; c < L; ++c) {
-            if (!is_cons[c]) continue;
+            if (!is_cons_tls[c]) continue;
             size_t lo = (c >= 3) ? (c - 3) : 0;
             size_t hi = std::min(L - 1, c + 3);
             int sum_c = 0, cnt_w = 0;
-            for (size_t k = lo; k <= hi; ++k) { sum_c += is_cons[k]; ++cnt_w; }
+            for (size_t k = lo; k <= hi; ++k) { sum_c += is_cons_tls[k]; ++cnt_w; }
             if (cnt_w >= 5 && sum_c == cnt_w) {
                 go_arr[c] = 305;
             }
         }
-        return go_arr;
     };
-    const std::vector<int32_t> go_A = build_pin_go(A_cols);
-    const std::vector<int32_t> go_B = build_pin_go(B_cols);
+    fill_pin_go(A_cols, go_A);
+    fill_pin_go(B_cols, go_B);
 
     int diff = std::abs(static_cast<int>(LB) - static_cast<int>(LA));
     int bw = std::max(16, diff + 14);
@@ -311,6 +438,24 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
     const int64_t b_tot = std::max<int64_t>(1, static_cast<int64_t>(B_wt));
     const int64_t pair_norm = a_tot * b_tot;
 
+    // Prepack B_cols into thread_local SoA buffers for 16-lane AVX-512 loads & check if B is pure ungapped bases
+    static thread_local std::vector<int32_t> B_c0, B_c1, B_c2, B_c3, B_nb, B_ng;
+    if (B_c0.size() < LB) {
+        B_c0.resize(LB); B_c1.resize(LB); B_c2.resize(LB); B_c3.resize(LB);
+        B_nb.resize(LB); B_ng.resize(LB);
+    }
+    bool b_pure_bases = true;
+    for (uint32_t k = 0; k < LB; ++k) {
+        const auto& cb = B_cols[k];
+        B_c0[k] = static_cast<int32_t>(cb.cnt[0]);
+        B_c1[k] = static_cast<int32_t>(cb.cnt[1]);
+        B_c2[k] = static_cast<int32_t>(cb.cnt[2]);
+        B_c3[k] = static_cast<int32_t>(cb.cnt[3]);
+        B_nb[k] = static_cast<int32_t>(cb.n_base);
+        B_ng[k] = static_cast<int32_t>(cb.n_gap);
+        if (static_cast<int64_t>(cb.n_base) != b_tot || cb.n_gap != 0u) b_pure_bases = false;
+    }
+
     H_prev[band_d(0, 0)] = 0;
     for (int j = 1; j <= static_cast<int>(LB); ++j) {
         int d = band_d(0, j);
@@ -318,31 +463,250 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
         H_prev[d] = -(go_base + j * ge_base);
     }
 
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+    const bool use_simd_div32 = (pair_norm <= 256);
+    const uint32_t M32 = (pair_norm > 1 && pair_norm <= 256)
+        ? static_cast<uint32_t>((0x100000000ULL / static_cast<uint64_t>(pair_norm)) + 1ULL)
+        : 0u;
+    const __m512i v_m32  = _mm512_set1_epi32(static_cast<int32_t>(M32));
+    const __m512i v_zero = _mm512_setzero_si512();
+    const __m512i v_neg  = _mm512_set1_epi32(NEG);
+    const __m512i v_ge22 = _mm512_set1_epi32(ge_base);
+    const __m512i v_ge44 = _mm512_set1_epi32(2 * ge_base);
+    const __m512i v_ge88 = _mm512_set1_epi32(4 * ge_base);
+    const __m512i v_ge176= _mm512_set1_epi32(8 * ge_base);
+    const __m512i v_min8 = _mm512_set1_epi32(8);
+    const __m512i v_min2 = _mm512_set1_epi32(2);
+    const __m512i v_c1   = _mm512_set1_epi32(1);
+    const __m512i v_c2   = _mm512_set1_epi32(2);
+    const __m512i v_c4   = _mm512_set1_epi32(4);
+    const __m512i v_c8   = _mm512_set1_epi32(8);
+
+    // Exact unsigned 16-lane division `u / pair_norm` for `u in [0, 100000]` and `pair_norm in [1..256]`
+    auto div_u32_exact = [&](__m512i v_u) -> __m512i {
+        if (pair_norm == 1) return v_u;
+        __m512i prod_even = _mm512_srli_epi64(_mm512_mul_epu32(v_u, v_m32), 32);
+        __m512i prod_odd  = _mm512_mul_epu32(_mm512_srli_epi64(v_u, 32), v_m32);
+        return _mm512_mask_blend_epi32(0xAAAAu, prod_even, prod_odd);
+    };
+    // Exact signed C++ truncation-toward-zero `x / pair_norm`
+    auto div_s32_exact = [&](__m512i v_x) -> __m512i {
+        if (pair_norm == 1) return v_x;
+        __mmask16 neg_m = _mm512_cmplt_epi32_mask(v_x, v_zero);
+        __m512i q_abs = div_u32_exact(_mm512_abs_epi32(v_x));
+        return _mm512_mask_sub_epi32(q_abs, neg_m, v_zero, q_abs);
+    };
+#endif
+
     for (int i = 1; i <= static_cast<int>(LA); ++i) {
         int d_lo = std::max(0, bw - i);
         int d_hi = std::min(W - 1, static_cast<int>(LB) - i + bw);
         for (int d = std::max(0, d_lo - 1); d <= std::min(W - 1, d_hi + 1); ++d) H_cur[d] = NEG;
         int32_t F = NEG;
         const ProfCol& ca = A_cols[i - 1];
+        const int32_t ext_e_cost_row = static_cast<int32_t>(std::max<int64_t>(2,
+            (static_cast<int64_t>(ca.n_base) * b_tot * ge_base) / pair_norm));
+        const int64_t w0 = static_cast<int64_t>(ca.cnt[0]) * sub_mat[0][0] + static_cast<int64_t>(ca.cnt[1]) * sub_mat[1][0] +
+                           static_cast<int64_t>(ca.cnt[2]) * sub_mat[2][0] + static_cast<int64_t>(ca.cnt[3]) * sub_mat[3][0] -
+                           static_cast<int64_t>(ca.n_gap) * 22ll;
+        const int64_t w1 = static_cast<int64_t>(ca.cnt[0]) * sub_mat[0][1] + static_cast<int64_t>(ca.cnt[1]) * sub_mat[1][1] +
+                           static_cast<int64_t>(ca.cnt[2]) * sub_mat[2][1] + static_cast<int64_t>(ca.cnt[3]) * sub_mat[3][1] -
+                           static_cast<int64_t>(ca.n_gap) * 22ll;
+        const int64_t w2 = static_cast<int64_t>(ca.cnt[0]) * sub_mat[0][2] + static_cast<int64_t>(ca.cnt[1]) * sub_mat[1][2] +
+                           static_cast<int64_t>(ca.cnt[2]) * sub_mat[2][2] + static_cast<int64_t>(ca.cnt[3]) * sub_mat[3][2] -
+                           static_cast<int64_t>(ca.n_gap) * 22ll;
+        const int64_t w3 = static_cast<int64_t>(ca.cnt[0]) * sub_mat[0][3] + static_cast<int64_t>(ca.cnt[1]) * sub_mat[1][3] +
+                           static_cast<int64_t>(ca.cnt[2]) * sub_mat[2][3] + static_cast<int64_t>(ca.cnt[3]) * sub_mat[3][3] -
+                           static_cast<int64_t>(ca.n_gap) * 22ll;
+        const int64_t wg = static_cast<int64_t>(ca.n_base) * 22ll;
 
-        for (int d = d_lo; d <= d_hi; ++d) {
+        int d = d_lo;
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        if (use_simd_div32) {
+            // Scalar prologue for d == 0 or j == 0 so SIMD strictly has d >= 1, j >= 1, and d + 1 < W
+            while (d <= d_hi && (d == 0 || band_j(i, d) == 0)) {
+                int j = band_j(i, d);
+                const int64_t cb_nb = (j > 0) ? static_cast<int64_t>(B_nb[j - 1]) : b_tot;
+                const int64_t cb_ng = (j > 0) ? static_cast<int64_t>(B_ng[j - 1]) : 0;
+                const int32_t go_eb = (j > 0) ? ((go_A[i - 1] + go_B[j - 1]) >> 1) : go_A[i - 1];
+                int32_t open_e_cost = static_cast<int32_t>(std::max<int64_t>(8,
+                    (static_cast<int64_t>(ca.n_base) * cb_nb * (go_eb + ge_base) +
+                     static_cast<int64_t>(ca.n_base) * cb_ng * ge_base) / pair_norm));
+                uint8_t tr = 0;
+                int32_t e_val = NEG;
+                if (d + 1 < W) {
+                    int32_t open_e = H_prev[d + 1] - open_e_cost;
+                    int32_t ext_e  = E_col[d + 1] - ext_e_cost_row;
+                    if (ext_e >= open_e) { e_val = ext_e; tr |= 4u; }
+                    else                 { e_val = open_e; }
+                }
+                E_col[d] = e_val;
+                if (j == 0) {
+                    H_cur[d] = -(go_base + i * ge_base);
+                    trace[i * W + d] = 1u | (i > 1 ? 4u : 0u);
+                    F = NEG;
+                    ++d;
+                    continue;
+                }
+                const int32_t go_fb = (go_A[i - 1] + go_B[j - 1]) >> 1;
+                int32_t open_f_cost = static_cast<int32_t>(std::max<int64_t>(8,
+                    (static_cast<int64_t>(ca.n_base) * cb_nb * (go_fb + ge_base) +
+                     static_cast<int64_t>(ca.n_gap)  * cb_nb * ge_base) / pair_norm));
+                int32_t ext_f_cost = static_cast<int32_t>(std::max<int64_t>(2,
+                    (static_cast<int64_t>(ca.n_tot) * cb_nb * ge_base) / pair_norm));
+                int32_t f_val = NEG;
+                if (d > 0) {
+                    int32_t open_f = H_cur[d - 1] - open_f_cost;
+                    int32_t ext_f  = F - ext_f_cost;
+                    if (ext_f >= open_f) { f_val = ext_f; tr |= 8u; }
+                    else                 { f_val = open_f; }
+                }
+                F = f_val;
+                int32_t col_sc = static_cast<int32_t>((
+                    B_c0[j - 1] * w0 + B_c1[j - 1] * w1 + B_c2[j - 1] * w2 + B_c3[j - 1] * w3 - B_ng[j - 1] * wg
+                ) / pair_norm);
+                int32_t best = H_prev[d] + col_sc;
+                uint8_t h_dir = 0;
+                if (e_val > best) { best = e_val; h_dir = 1; }
+                if (f_val > best) { best = f_val; h_dir = 2; }
+                H_cur[d] = best;
+                trace[i * W + d] = tr | h_dir;
+                ++d;
+            }
+
+            const int simd_hi = std::min(d_hi, W - 2);
+            const bool can_koggestone_f = (b_pure_bases && ca.n_base > 0u &&
+                static_cast<int64_t>(ca.n_base + ca.n_gap) == a_tot);
+            const __m512i v_go_ai   = _mm512_set1_epi32(go_A[i - 1]);
+            const __m512i v_ext_e_c = _mm512_set1_epi32(ext_e_cost_row);
+            const __m512i v_ca_nb   = _mm512_set1_epi32(static_cast<int32_t>(ca.n_base));
+            const __m512i v_ca_of_c = _mm512_set1_epi32(static_cast<int32_t>((ca.n_base + ca.n_gap) * ge_base));
+            const __m512i v_ca_ef_c = _mm512_set1_epi32(static_cast<int32_t>(ca.n_tot * ge_base));
+            const __m512i v_w0 = _mm512_set1_epi32(static_cast<int32_t>(w0));
+            const __m512i v_w1 = _mm512_set1_epi32(static_cast<int32_t>(w1));
+            const __m512i v_w2 = _mm512_set1_epi32(static_cast<int32_t>(w2));
+            const __m512i v_w3 = _mm512_set1_epi32(static_cast<int32_t>(w3));
+            const __m512i v_wg = _mm512_set1_epi32(static_cast<int32_t>(wg));
+
+            for (; d + 15 <= simd_hi; d += 16) {
+                int k0 = band_j(i, d) - 1; // >= 0
+                __m512i v_bnb = _mm512_loadu_si512(&B_nb[k0]);
+                __m512i v_bng = _mm512_loadu_si512(&B_ng[k0]);
+                __m512i v_gofb = _mm512_srli_epi32(_mm512_add_epi32(v_go_ai, _mm512_loadu_si512(&go_B[k0])), 1);
+
+                // 1. E_col[d .. d+15]
+                __m512i v_oe_num = _mm512_mullo_epi32(v_ca_nb, _mm512_add_epi32(
+                    _mm512_mullo_epi32(v_bnb, _mm512_add_epi32(v_gofb, v_ge22)),
+                    _mm512_mullo_epi32(v_bng, v_ge22)));
+                __m512i v_oe_cost = _mm512_max_epi32(v_min8, div_u32_exact(v_oe_num));
+                __m512i v_open_e  = _mm512_sub_epi32(_mm512_loadu_si512(&H_prev[d + 1]), v_oe_cost);
+                __m512i v_ext_e   = _mm512_sub_epi32(_mm512_loadu_si512(&E_col[d + 1]),  v_ext_e_c);
+                __mmask16 m_ext_e = _mm512_cmpge_epi32_mask(v_ext_e, v_open_e);
+                __m512i v_e = _mm512_max_epi32(v_ext_e, v_open_e);
+                _mm512_storeu_si512(&E_col[d], v_e);
+
+                // 2. Diagonal column sum-of-pairs score
+                __m512i v_sc_num = _mm512_add_epi32(
+                    _mm512_add_epi32(_mm512_mullo_epi32(_mm512_loadu_si512(&B_c0[k0]), v_w0),
+                                     _mm512_mullo_epi32(_mm512_loadu_si512(&B_c1[k0]), v_w1)),
+                    _mm512_sub_epi32(_mm512_add_epi32(_mm512_mullo_epi32(_mm512_loadu_si512(&B_c2[k0]), v_w2),
+                                                      _mm512_mullo_epi32(_mm512_loadu_si512(&B_c3[k0]), v_w3)),
+                                     _mm512_mullo_epi32(v_bng, v_wg)));
+                __m512i v_diag = _mm512_add_epi32(_mm512_loadu_si512(&H_prev[d]), div_s32_exact(v_sc_num));
+                __mmask16 m_e_gt = _mm512_cmpgt_epi32_mask(v_e, v_diag);
+                __m512i v_he = _mm512_max_epi32(v_diag, v_e);
+
+                // 3. F gap costs
+                __m512i v_of_num  = _mm512_mullo_epi32(v_bnb, _mm512_add_epi32(_mm512_mullo_epi32(v_ca_nb, v_gofb), v_ca_of_c));
+                __m512i v_of_cost = _mm512_max_epi32(v_min8, div_u32_exact(v_of_num));
+
+                if (can_koggestone_f) {
+                    // Pure bases: ext_f_cost == 22 across all 16 lanes and open_f_cost > 22!
+                    int32_t hc_prev0 = H_cur[d - 1];
+                    int32_t f_prev0  = F;
+                    alignas(64) int32_t of_arr[16];
+                    _mm512_store_si512(of_arr, v_of_cost);
+                    int32_t f0 = std::max(hc_prev0 - of_arr[0], f_prev0 - ge_base);
+
+                    // Notice lane k (k=1..15) opens from lane k-1 using open_f_cost[k] (NOT open_f_cost[k-1])!
+                    __m512i v_he_prev = _mm512_alignr_epi32(v_he, _mm512_set1_epi32(hc_prev0), 15);
+                    __m512i v_f = _mm512_sub_epi32(v_he_prev, v_of_cost);
+                    v_f = _mm512_mask_mov_epi32(v_f, 0x0001u, _mm512_set1_epi32(f0));
+
+                    v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 15), v_ge22));
+                    v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 14), v_ge44));
+                    v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 12), v_ge88));
+                    v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 8),  v_ge176));
+
+                    __mmask16 m_f_gt = _mm512_cmpgt_epi32_mask(v_f, v_he);
+                    __m512i v_best = _mm512_max_epi32(v_he, v_f);
+                    _mm512_storeu_si512(&H_cur[d], v_best);
+
+                    __m512i v_hc_prev = _mm512_alignr_epi32(v_best, _mm512_set1_epi32(hc_prev0), 15);
+                    __m512i v_f_prev  = _mm512_alignr_epi32(v_f,    _mm512_set1_epi32(f_prev0),  15);
+                    __mmask16 m_ext_f = _mm512_cmpge_epi32_mask(_mm512_sub_epi32(v_f_prev, v_ge22), _mm512_sub_epi32(v_hc_prev, v_of_cost));
+
+                    __m512i v_tr = _mm512_maskz_mov_epi32(m_e_gt, v_c1);
+                    v_tr = _mm512_mask_mov_epi32(v_tr, m_f_gt, v_c2);
+                    v_tr = _mm512_mask_or_epi32(v_tr, m_ext_e, v_tr, v_c4);
+                    v_tr = _mm512_mask_or_epi32(v_tr, m_ext_f, v_tr, v_c8);
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(&trace[i * W + d]), _mm512_cvtepi32_epi8(v_tr));
+
+                    alignas(64) int32_t f_tmp[16];
+                    _mm512_store_si512(f_tmp, v_f);
+                    F = f_tmp[15];
+                } else {
+                    __m512i v_ef_cost = _mm512_max_epi32(v_min2, div_u32_exact(_mm512_mullo_epi32(v_ca_ef_c, v_bnb)));
+                    alignas(64) int32_t he_arr[16], of_arr[16], ef_arr[16], f_arr[16], hc_arr[16];
+                    _mm512_store_si512(he_arr, v_he);
+                    _mm512_store_si512(of_arr, v_of_cost);
+                    _mm512_store_si512(ef_arr, v_ef_cost);
+
+                    int32_t prev_hc = H_cur[d - 1];
+                    int32_t cur_f = F;
+                    uint32_t ext_f_bits = 0u;
+                    for (int lane = 0; lane < 16; ++lane) {
+                        int32_t open_f = prev_hc - of_arr[lane];
+                        int32_t ext_f  = cur_f - ef_arr[lane];
+                        if (ext_f >= open_f) { cur_f = ext_f; ext_f_bits |= (1u << lane); }
+                        else                 { cur_f = open_f; }
+                        f_arr[lane] = cur_f;
+                        prev_hc = std::max(he_arr[lane], cur_f);
+                        hc_arr[lane] = prev_hc;
+                    }
+                    F = cur_f;
+                    __m512i v_f    = _mm512_load_si512(f_arr);
+                    __m512i v_best = _mm512_load_si512(hc_arr);
+                    _mm512_storeu_si512(&H_cur[d], v_best);
+
+                    __mmask16 m_f_gt  = _mm512_cmpgt_epi32_mask(v_f, v_he);
+                    __mmask16 m_ext_f = static_cast<__mmask16>(ext_f_bits);
+                    __m512i v_tr = _mm512_maskz_mov_epi32(m_e_gt, v_c1);
+                    v_tr = _mm512_mask_mov_epi32(v_tr, m_f_gt, v_c2);
+                    v_tr = _mm512_mask_or_epi32(v_tr, m_ext_e, v_tr, v_c4);
+                    v_tr = _mm512_mask_or_epi32(v_tr, m_ext_f, v_tr, v_c8);
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(&trace[i * W + d]), _mm512_cvtepi32_epi8(v_tr));
+                }
+            }
+        }
+#endif
+
+        for (; d <= d_hi; ++d) {
             int j = band_j(i, d);
 
-            const int64_t cb_nb = (j > 0) ? static_cast<int64_t>(B_cols[j - 1].n_base) : b_tot;
-            const int64_t cb_ng = (j > 0) ? static_cast<int64_t>(B_cols[j - 1].n_gap)  : 0;
+            const int64_t cb_nb = (j > 0) ? static_cast<int64_t>(B_nb[j - 1]) : b_tot;
+            const int64_t cb_ng = (j > 0) ? static_cast<int64_t>(B_ng[j - 1]) : 0;
             const int32_t go_eb = (j > 0) ? ((go_A[i - 1] + go_B[j - 1]) >> 1) : go_A[i - 1];
 
             int32_t open_e_cost = static_cast<int32_t>(std::max<int64_t>(8,
                 (static_cast<int64_t>(ca.n_base) * cb_nb * (go_eb + ge_base) +
                  static_cast<int64_t>(ca.n_base) * cb_ng * ge_base) / pair_norm));
-            int32_t ext_e_cost = static_cast<int32_t>(std::max<int64_t>(2,
-                (static_cast<int64_t>(ca.n_base) * b_tot * ge_base) / pair_norm));
 
             uint8_t tr = 0;
             int32_t e_val = NEG;
             if (d + 1 < W) {
                 int32_t open_e = H_prev[d + 1] - open_e_cost;
-                int32_t ext_e  = E_col[d + 1] - ext_e_cost;
+                int32_t ext_e  = E_col[d + 1] - ext_e_cost_row;
                 if (ext_e >= open_e) { e_val = ext_e; tr |= 4u; }
                 else                 { e_val = open_e; }
             }
@@ -355,13 +719,12 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
                 continue;
             }
 
-            const ProfCol& cb = B_cols[j - 1];
             const int32_t go_fb = (go_A[i - 1] + go_B[j - 1]) >> 1;
             int32_t open_f_cost = static_cast<int32_t>(std::max<int64_t>(8,
-                (static_cast<int64_t>(ca.n_base) * static_cast<int64_t>(cb.n_base) * (go_fb + ge_base) +
-                 static_cast<int64_t>(ca.n_gap)  * static_cast<int64_t>(cb.n_base) * ge_base) / pair_norm));
+                (static_cast<int64_t>(ca.n_base) * cb_nb * (go_fb + ge_base) +
+                 static_cast<int64_t>(ca.n_gap)  * cb_nb * ge_base) / pair_norm));
             int32_t ext_f_cost = static_cast<int32_t>(std::max<int64_t>(2,
-                (static_cast<int64_t>(ca.n_tot) * static_cast<int64_t>(cb.n_base) * ge_base) / pair_norm));
+                (static_cast<int64_t>(ca.n_tot) * cb_nb * ge_base) / pair_norm));
 
             int32_t f_val = NEG;
             if (d > 0) {
@@ -372,18 +735,9 @@ inline std::vector<EditOp> align_profile_cols_banded_nw(
             }
             F = f_val;
 
-            int64_t sp_sum = 0;
-            for (int x = 0; x < 4; ++x) {
-                if (!ca.cnt[x]) continue;
-                int64_t cx = ca.cnt[x];
-                sp_sum += cx * (static_cast<int64_t>(cb.cnt[0]) * sub_mat[x][0] +
-                                static_cast<int64_t>(cb.cnt[1]) * sub_mat[x][1] +
-                                static_cast<int64_t>(cb.cnt[2]) * sub_mat[x][2] +
-                                static_cast<int64_t>(cb.cnt[3]) * sub_mat[x][3]);
-            }
-            int64_t bg_pen = (static_cast<int64_t>(ca.n_base) * cb.n_gap +
-                              static_cast<int64_t>(cb.n_base) * ca.n_gap) * 22ll;
-            int32_t col_sc = static_cast<int32_t>((sp_sum - bg_pen) / pair_norm);
+            int32_t col_sc = static_cast<int32_t>((
+                B_c0[j - 1] * w0 + B_c1[j - 1] * w1 + B_c2[j - 1] * w2 + B_c3[j - 1] * w3 - B_ng[j - 1] * wg
+            ) / pair_norm);
 
             int32_t best = H_prev[d] + col_sc;
             uint8_t h_dir = 0;
@@ -1995,11 +2349,10 @@ inline MultiGenomeStats export_maf_and_avmsa_archive(
     }
     st.depth_spectrum_bp[1] = genomes[0].total_bp;
 
-    // Sort `.avmsa` index entries by `(sp, ctg, fwd_start)` and serialize binary index!
+    // Sort `.avmsa` index entries by strict total order `(sp, ctg, fwd_start, fwd_end, maf_byte_offset)`!
     std::sort(idx_entries.begin(), idx_entries.end(), [](const AvmsaIndexEntry& a, const AvmsaIndexEntry& b) {
-        if (a.sp != b.sp) return a.sp < b.sp;
-        if (a.ctg != b.ctg) return a.ctg < b.ctg;
-        return a.fwd_start < b.fwd_start;
+        return std::tie(a.sp, a.ctg, a.fwd_start, a.fwd_end, a.maf_byte_offset) <
+               std::tie(b.sp, b.ctg, b.fwd_start, b.fwd_end, b.maf_byte_offset);
     });
 
     std::ofstream idx_out(out_avmsa_path, std::ios::binary);

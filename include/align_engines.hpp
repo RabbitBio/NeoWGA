@@ -144,10 +144,16 @@ inline int32_t score_ungapped_hoxd55(const uint8_t* a, const uint8_t* b, size_t 
     const __m512i v_tv   = _mm512_set1_epi8(static_cast<int8_t>(tv_score));
     const __m512i v_npen = _mm512_set1_epi8(-50);
 
-    for (; i + 64 <= len; i += 64) {
-        __m512i va = _mm512_loadu_si512(reinterpret_cast<const void*>(a + i));
-        __m512i vb = _mm512_loadu_si512(reinterpret_cast<const void*>(b + i));
-        __mmask64 valid = _mm512_cmplt_epu8_mask(va, v_four) & _mm512_cmplt_epu8_mask(vb, v_four);
+    while (i < len) {
+        size_t take = len - i;
+        __mmask64 lane_m = (take >= 64) ? ~0ULL : ((1ULL << take) - 1ULL);
+        __m512i va = (take >= 64)
+            ? _mm512_loadu_si512(reinterpret_cast<const void*>(a + i))
+            : _mm512_maskz_loadu_epi8(lane_m, a + i);
+        __m512i vb = (take >= 64)
+            ? _mm512_loadu_si512(reinterpret_cast<const void*>(b + i))
+            : _mm512_maskz_loadu_epi8(lane_m, b + i);
+        __mmask64 valid = _mm512_cmplt_epu8_mask(va, v_four) & _mm512_cmplt_epu8_mask(vb, v_four) & lane_m;
         __m512i vx = _mm512_xor_si512(va, vb);
         __mmask64 is_match = _mm512_cmpeq_epi8_mask(vx, v_zero) & valid;
         __mmask64 is_ts    = _mm512_cmpeq_epi8_mask(vx, v_two) & valid;
@@ -156,15 +162,16 @@ inline int32_t score_ungapped_hoxd55(const uint8_t* a, const uint8_t* b, size_t 
         __m512i sc = _mm512_mask_blend_epi8(valid, v_npen, v_tv);
         sc = _mm512_mask_blend_epi8(is_ts, sc, v_ts);
         sc = _mm512_mask_blend_epi8(is_match, sc, v_m);
+        sc = _mm512_maskz_mov_epi8(lane_m, sc);
 
         __m512i lo16 = _mm512_cvtepi8_epi16(_mm512_castsi512_si256(sc));
         __m512i hi16 = _mm512_cvtepi8_epi16(_mm512_extracti64x4_epi64(sc, 1));
         __m512i sum16 = _mm512_add_epi16(lo16, hi16);
         __m512i sum32 = _mm512_madd_epi16(sum16, _mm512_set1_epi16(1));
         score += _mm512_reduce_add_epi32(sum32);
+        i += (take >= 64) ? 64 : take;
     }
-#endif
-
+#else
     for (; i < len; ++i) {
         uint8_t ba = a[i], bb = b[i];
         if (ba >= 4 || bb >= 4) { score -= 50; continue; }
@@ -173,6 +180,7 @@ inline int32_t score_ungapped_hoxd55(const uint8_t* a, const uint8_t* b, size_t 
         else if (x == 2) score += ts_score;
         else score += tv_score;
     }
+#endif
     out_matches = matches;
     return score;
 }
@@ -540,7 +548,10 @@ inline void direct_banded_local_sw(
     }
 
     if (cands.empty()) return;
-    std::sort(cands.begin(), cands.end(), [](const Island& x, const Island& y) { return x.sc > y.sc; });
+    std::sort(cands.begin(), cands.end(), [](const Island& x, const Island& y) {
+        if (x.sc != y.sc) return x.sc > y.sc;
+        return std::tie(x.si, x.sj, x.ei, x.ej) < std::tie(y.si, y.sj, y.ei, y.ej);
+    });
     std::vector<Island> picked;
     for (const auto& c : cands) {
         if (c.ei <= c.si + 24 || c.ej <= c.sj + 24) continue;
@@ -557,7 +568,7 @@ inline void direct_banded_local_sw(
                 ga_s + c.si, ga_s + c.ei,
                 gb_s + c.sj, gb_s + c.ej,
                 c.sc,
-                static_cast<uint32_t>(span * 0.72)
+                (span * 72u) / 100u
             });
         }
     }
@@ -824,9 +835,11 @@ inline void chain_hsps_to_segments(
     }
 
     auto dedup_and_sort = [](std::vector<RawHSP>& list) {
-        std::sort(list.begin(), list.end(), [](const RawHSP& x, const RawHSP& y) {
-            return (x.sa != y.sa) ? (x.sa < y.sa) : (x.sb < y.sb);
-        });
+        auto coord_lt = [](const RawHSP& x, const RawHSP& y) {
+            return std::tie(x.sa, x.sb, x.ea, x.eb, x.score, x.matches) <
+                   std::tie(y.sa, y.sb, y.ea, y.eb, y.score, y.matches);
+        };
+        std::sort(list.begin(), list.end(), coord_lt);
         std::vector<RawHSP> u;
         u.reserve(list.size());
         for (const auto& h : list) {
@@ -841,6 +854,7 @@ inline void chain_hsps_to_segments(
                     bk.sb = std::min(bk.sb, h.sb);
                     bk.eb = std::max(bk.eb, h.eb);
                     bk.score = std::max(bk.score, h.score);
+                    bk.matches = std::max(bk.matches, h.matches);
                     continue;
                 }
             }
@@ -848,12 +862,12 @@ inline void chain_hsps_to_segments(
         }
         if (u.size() > 320u) {
             std::nth_element(u.begin(), u.begin() + 320, u.end(), [](const RawHSP& a, const RawHSP& b) {
-                return a.score > b.score;
+                if (a.score != b.score) return a.score > b.score;
+                return std::tie(a.sa, a.sb, a.ea, a.eb, a.matches) <
+                       std::tie(b.sa, b.sb, b.ea, b.eb, b.matches);
             });
             u.resize(320u);
-            std::sort(u.begin(), u.end(), [](const RawHSP& x, const RawHSP& y) {
-                return (x.sa != y.sa) ? (x.sa < y.sa) : (x.sb < y.sb);
-            });
+            std::sort(u.begin(), u.end(), coord_lt);
         }
         list = std::move(u);
     };
@@ -1654,6 +1668,949 @@ inline void rescue_syntenic_intron_slot(
         // Require either strong chain score >= 1750 OR high-identity (>= 72%) spliced micro-exon / CNE!
         if (seg.score >= 1750 || (seg.score >= 1320 && seg.matches * 100u >= seg.aln_len * 72u)) {
             out_rescued.push_back(std::move(seg));
+        }
+    }
+}
+
+// ============================================================================
+// Unified Bit-Exact Deterministic Tiled Box Seed-and-Extend Engine (AVX-512 CPU == CUDA Multi-GPU)
+// Matches `gpu_batch_align_boxes_kernel` in `src/cuda_align_kernels.cu` 100% bit-for-bit!
+// ============================================================================
+inline bool cpu_is_masked_simple_repeat(const uint8_t* s, const uint8_t* m, uint32_t idx) {
+    if (!((m[idx] & 1u) && (m[idx + 8] & 1u) && (m[idx + 16] & 1u))) return false;
+    uint8_t b0 = s[idx], b1 = s[idx + 1], b2 = s[idx + 2];
+    uint8_t b3 = s[idx + 3], b4 = s[idx + 4], b5 = s[idx + 5];
+    return (b0 == b2 && b1 == b3) || (b0 == b3 && b1 == b4 && b2 == b5);
+}
+
+inline bool cpu_seed_reg_t1_exact(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    static const int ex[6] = {0, 1, 5, 9, 13, 17};
+    static const int ry[8] = {2, 4, 7, 10, 12, 15, 16, 18};
+    if (p + 19 > n) return false;
+    uint32_t k = 0;
+    for (int i = 0; i < 6; ++i) { uint8_t b = s[p + ex[i]]; if (b >= 4) return false; k = (k << 2) | b; }
+    for (int i = 0; i < 8; ++i) { uint8_t b = s[p + ry[i]]; if (b >= 4) return false; k = (k << 1) | (b & 1u); }
+    key = k;
+    return true;
+}
+
+inline bool cpu_seed_reg_t2_exact(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    static const int ex[6] = {0, 3, 7, 11, 16, 19};
+    static const int ry[8] = {1, 4, 6, 9, 13, 15, 18, 20};
+    if (p + 21 > n) return false;
+    uint32_t k = 0;
+    for (int i = 0; i < 6; ++i) { uint8_t b = s[p + ex[i]]; if (b >= 4) return false; k = (k << 2) | b; }
+    for (int i = 0; i < 8; ++i) { uint8_t b = s[p + ry[i]]; if (b >= 4) return false; k = (k << 1) | (b & 1u); }
+    key = k | (1u << 20);
+    return true;
+}
+
+inline bool cpu_seed_codon_t3_exact(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    static const int ex[8] = {0, 1, 3, 4, 6, 7, 9, 10};
+    static const int ry[4] = {2, 5, 8, 11};
+    if (p + 12 > n) return false;
+    uint32_t k = 0;
+    for (int i = 0; i < 8; ++i) { uint8_t b = s[p + ex[i]]; if (b >= 4) return false; k = (k << 2) | b; }
+    for (int i = 0; i < 4; ++i) { uint8_t b = s[p + ry[i]]; if (b >= 4) return false; k = (k << 1) | (b & 1u); }
+    key = k | (2u << 20);
+    return true;
+}
+
+inline bool cpu_seed_close_syncmer_exact(const uint8_t* s, uint32_t p, uint32_t n, uint32_t& key) {
+    if (p + 13 > n) return false;
+    uint32_t kmer = 0;
+    for (int i = 0; i < 13; ++i) {
+        uint8_t b = s[p + i];
+        if (b >= 4) return false;
+        kmer = (kmer << 2) | b;
+    }
+    constexpr uint32_t s_mask = (1u << 14) - 1u;
+    uint32_t min_h = 0xFFFFFFFFu;
+    int min_pos = 0;
+    for (int j = 0; j <= 6; ++j) {
+        uint32_t sub = (kmer >> (2 * (6 - j))) & s_mask;
+        uint32_t h = sub * 2654435761u;
+        if (h < min_h) { min_h = h; min_pos = j; }
+    }
+    if (min_pos != 3) return false;
+    key = kmer & ((1u << 22) - 1u);
+    return true;
+}
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+// Extract 16 consecutive positions [p .. p+15] of T1, T2, and T3 simultaneously in 512-bit SIMD registers!
+// Requires p + 36 <= n (so p+15 + 21 <= n).
+inline void extract_t123_batch16_avx512(
+    const uint8_t* s, uint32_t p,
+    uint32_t* out_k1, uint16_t& out_m1,
+    uint32_t* out_k2, uint16_t& out_m2,
+    uint32_t* out_k3, uint16_t& out_m3
+) {
+    auto ld16 = [&](int off) -> __m512i {
+        return _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(s + p + off)));
+    };
+    const __m512i v1 = _mm512_set1_epi32(1);
+    const __m512i v4 = _mm512_set1_epi32(4);
+
+    const __m512i b0  = ld16(0),  b1  = ld16(1),  b2  = ld16(2),  b3  = ld16(3),  b4  = ld16(4);
+    const __m512i b5  = ld16(5),  b6  = ld16(6),  b7  = ld16(7),  b8  = ld16(8),  b9  = ld16(9);
+    const __m512i b10 = ld16(10), b11 = ld16(11), b12 = ld16(12), b13 = ld16(13);
+    const __m512i b15 = ld16(15), b16 = ld16(16), b17 = ld16(17), b18 = ld16(18), b19 = ld16(19);
+    const __m512i b20 = ld16(20);
+
+    // T1: ex={0,1,5,9,13,17}, ry={2,4,7,10,12,15,16,18}
+    {
+        __m512i vor = _mm512_or_si512(
+            _mm512_or_si512(_mm512_or_si512(b0, b1), _mm512_or_si512(b5, b9)),
+            _mm512_or_si512(_mm512_or_si512(b13, b17), _mm512_or_si512(_mm512_or_si512(b2, b4), _mm512_or_si512(b7, b10)))
+        );
+        vor = _mm512_or_si512(vor, _mm512_or_si512(_mm512_or_si512(b12, b15), _mm512_or_si512(b16, b18)));
+        out_m1 = static_cast<uint16_t>(_mm512_cmplt_epu32_mask(vor, v4));
+
+        __m512i k = _mm512_slli_epi32(b0, 18);
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b1, 16));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b5, 14));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b9, 12));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b13, 10));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b17, 8));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b2,  v1), 7));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b4,  v1), 6));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b7,  v1), 5));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b10, v1), 4));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b12, v1), 3));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b15, v1), 2));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b16, v1), 1));
+        k = _mm512_or_si512(k, _mm512_and_si512(b18, v1));
+        _mm512_storeu_si512(out_k1, k);
+    }
+
+    // T2: ex={0,3,7,11,16,19}, ry={1,4,6,9,13,15,18,20}, tag=(1u << 20)
+    {
+        __m512i vor = _mm512_or_si512(
+            _mm512_or_si512(_mm512_or_si512(b0, b3), _mm512_or_si512(b7, b11)),
+            _mm512_or_si512(_mm512_or_si512(b16, b19), _mm512_or_si512(_mm512_or_si512(b1, b4), _mm512_or_si512(b6, b9)))
+        );
+        vor = _mm512_or_si512(vor, _mm512_or_si512(_mm512_or_si512(b13, b15), _mm512_or_si512(b18, b20)));
+        out_m2 = static_cast<uint16_t>(_mm512_cmplt_epu32_mask(vor, v4));
+
+        __m512i k = _mm512_set1_epi32(1 << 20);
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b0, 18));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b3, 16));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b7, 14));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b11, 12));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b16, 10));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b19, 8));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b1,  v1), 7));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b4,  v1), 6));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b6,  v1), 5));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b9,  v1), 4));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b13, v1), 3));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b15, v1), 2));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b18, v1), 1));
+        k = _mm512_or_si512(k, _mm512_and_si512(b20, v1));
+        _mm512_storeu_si512(out_k2, k);
+    }
+
+    // T3: ex={0,1,3,4,6,7,9,10}, ry={2,5,8,11}, tag=(2u << 20)
+    {
+        __m512i vor = _mm512_or_si512(
+            _mm512_or_si512(_mm512_or_si512(b0, b1), _mm512_or_si512(b3, b4)),
+            _mm512_or_si512(_mm512_or_si512(b6, b7), _mm512_or_si512(b9, b10))
+        );
+        vor = _mm512_or_si512(vor, _mm512_or_si512(_mm512_or_si512(b2, b5), _mm512_or_si512(b8, b11)));
+        out_m3 = static_cast<uint16_t>(_mm512_cmplt_epu32_mask(vor, v4));
+
+        __m512i k = _mm512_set1_epi32(2 << 20);
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b0, 18));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b1, 16));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b3, 14));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b4, 12));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b6, 10));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b7, 8));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b9, 6));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(b10, 4));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b2,  v1), 3));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b5,  v1), 2));
+        k = _mm512_or_si512(k, _mm512_slli_epi32(_mm512_and_si512(b8,  v1), 1));
+        k = _mm512_or_si512(k, _mm512_and_si512(b11, v1));
+        _mm512_storeu_si512(out_k3, k);
+    }
+}
+#endif
+
+// Bit-exact AVX-512 16-bp chunked ungapped X-drop extension matching CUDA 1-bp loop!
+inline void cpu_xdrop_extend_exact(
+    const uint8_t* ptr_a, uint32_t len_a,
+    const uint8_t* ptr_b, uint32_t len_b,
+    uint32_t pa, uint32_t pb,
+    int32_t m_sc, int32_t xdrop,
+    uint32_t& out_ble, int32_t& out_best_l, uint32_t& out_blm,
+    uint32_t& out_bre, int32_t& out_best_r, uint32_t& out_brm
+) {
+    // Left extension
+    {
+        int32_t cur = 0, best_l = 0;
+        uint32_t le = 0, ble = 0, lm = 0, blm = 0;
+        uint32_t max_l = std::min(pa, pb);
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        const __m128i rev16 = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+        const __m128i v4_8  = _mm_set1_epi8(4);
+        const __m512i v0    = _mm512_setzero_si512();
+        const __m512i v2    = _mm512_set1_epi32(2);
+        const __m512i vm    = _mm512_set1_epi32(m_sc);
+        const __m512i vts   = _mm512_set1_epi32(-10);
+        const __m512i vtv   = _mm512_set1_epi32(-90);
+        const __m512i vxd   = _mm512_set1_epi32(xdrop);
+
+        while (le + 16u <= max_l) {
+            __m128i ra = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr_a + pa - le - 16u)), rev16);
+            __m128i rb = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr_b + pb - le - 16u)), rev16);
+            if ((_mm_cmplt_epu8_mask(ra, v4_8) & _mm_cmplt_epu8_mask(rb, v4_8)) != 0xFFFFu) break;
+
+            __m512i vx = _mm512_xor_si512(_mm512_cvtepu8_epi32(ra), _mm512_cvtepu8_epi32(rb));
+            __mmask16 is_m  = _mm512_cmpeq_epi32_mask(vx, v0);
+            __mmask16 is_ts = _mm512_cmpeq_epi32_mask(vx, v2);
+            __m512i sc = _mm512_mask_blend_epi32(is_ts, vtv, vts);
+            sc = _mm512_mask_blend_epi32(is_m, sc, vm);
+
+            // 4-step inclusive prefix sum across 16 int32 lanes
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 15));
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 14));
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 12));
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 8));
+            __m512i v_cur = _mm512_add_epi32(sc, _mm512_set1_epi32(cur));
+
+            // 4-step inclusive prefix max across 16 int32 lanes
+            __m512i v_b = _mm512_max_epi32(v_cur, _mm512_set1_epi32(best_l));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_l), 15));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_l), 14));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_l), 12));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_l), 8));
+
+            if (_mm512_cmpgt_epi32_mask(_mm512_sub_epi32(v_b, v_cur), vxd) != 0) break;
+
+            int32_t cmax = _mm512_reduce_max_epi32(v_cur);
+            if (cmax > best_l) {
+                uint32_t eq_m = static_cast<uint32_t>(_mm512_cmpeq_epi32_mask(v_cur, _mm512_set1_epi32(cmax)));
+                int bk = __builtin_ctz(eq_m);
+                best_l = cmax;
+                ble = le + static_cast<uint32_t>(bk + 1);
+                blm = lm + static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(is_m) & ((2u << bk) - 1u)));
+            }
+            alignas(64) int32_t tmp_c[16];
+            _mm512_store_si512(tmp_c, v_cur);
+            cur = tmp_c[15];
+            lm += static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(is_m)));
+            le += 16u;
+        }
+#endif
+        while (le < max_l) {
+            ++le;
+            uint8_t ba = ptr_a[pa - le], bb = ptr_b[pb - le];
+            if (ba >= 4 || bb >= 4) break;
+            uint8_t x = ba ^ bb;
+            if (x == 0) { cur += m_sc; ++lm; }
+            else cur += (x == 2) ? -10 : -90;
+            if (cur > best_l) { best_l = cur; ble = le; blm = lm; }
+            else if (best_l - cur > xdrop) break;
+        }
+        out_ble = ble; out_best_l = best_l; out_blm = blm;
+    }
+
+    // Right extension
+    {
+        int32_t cur = 0, best_r = 0;
+        uint32_t re = 0, bre = 0, rm = 0, brm = 0;
+        uint32_t max_r = std::min(len_a - pa, len_b - pb);
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        const __m128i v4_8  = _mm_set1_epi8(4);
+        const __m512i v0    = _mm512_setzero_si512();
+        const __m512i v2    = _mm512_set1_epi32(2);
+        const __m512i vm    = _mm512_set1_epi32(m_sc);
+        const __m512i vts   = _mm512_set1_epi32(-10);
+        const __m512i vtv   = _mm512_set1_epi32(-90);
+        const __m512i vxd   = _mm512_set1_epi32(xdrop);
+
+        while (re + 16u <= max_r) {
+            __m128i ra = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr_a + pa + re));
+            __m128i rb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr_b + pb + re));
+            if ((_mm_cmplt_epu8_mask(ra, v4_8) & _mm_cmplt_epu8_mask(rb, v4_8)) != 0xFFFFu) break;
+
+            __m512i vx = _mm512_xor_si512(_mm512_cvtepu8_epi32(ra), _mm512_cvtepu8_epi32(rb));
+            __mmask16 is_m  = _mm512_cmpeq_epi32_mask(vx, v0);
+            __mmask16 is_ts = _mm512_cmpeq_epi32_mask(vx, v2);
+            __m512i sc = _mm512_mask_blend_epi32(is_ts, vtv, vts);
+            sc = _mm512_mask_blend_epi32(is_m, sc, vm);
+
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 15));
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 14));
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 12));
+            sc = _mm512_add_epi32(sc, _mm512_alignr_epi32(sc, v0, 8));
+            __m512i v_cur = _mm512_add_epi32(sc, _mm512_set1_epi32(cur));
+
+            __m512i v_b = _mm512_max_epi32(v_cur, _mm512_set1_epi32(best_r));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_r), 15));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_r), 14));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_r), 12));
+            v_b = _mm512_max_epi32(v_b, _mm512_alignr_epi32(v_b, _mm512_set1_epi32(best_r), 8));
+
+            if (_mm512_cmpgt_epi32_mask(_mm512_sub_epi32(v_b, v_cur), vxd) != 0) break;
+
+            int32_t cmax = _mm512_reduce_max_epi32(v_cur);
+            if (cmax > best_r) {
+                uint32_t eq_m = static_cast<uint32_t>(_mm512_cmpeq_epi32_mask(v_cur, _mm512_set1_epi32(cmax)));
+                int bk = __builtin_ctz(eq_m);
+                best_r = cmax;
+                bre = re + static_cast<uint32_t>(bk + 1);
+                brm = rm + static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(is_m) & ((2u << bk) - 1u)));
+            }
+            alignas(64) int32_t tmp_c[16];
+            _mm512_store_si512(tmp_c, v_cur);
+            cur = tmp_c[15];
+            rm += static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(is_m)));
+            re += 16u;
+        }
+#endif
+        while (re < max_r) {
+            uint8_t ba = ptr_a[pa + re], bb = ptr_b[pb + re];
+            if (ba >= 4 || bb >= 4) break;
+            ++re;
+            uint8_t x = ba ^ bb;
+            if (x == 0) { cur += m_sc; ++rm; }
+            else cur += (x == 2) ? -10 : -90;
+            if (cur > best_r) { best_r = cur; bre = re; brm = rm; }
+            else if (best_r - cur > xdrop) break;
+        }
+        out_bre = bre; out_best_r = best_r; out_brm = brm;
+    }
+}
+
+// Bit-exact match to `d_gapped_extend_end` in `src/cuda_align_kernels.cu` (`lim=148, BW=9, W=19`),
+// vectorized with AVX-512 16-lane max-plus Kogge-Stone scan!
+inline void cpu_gapped_extend_end_w19_exact(
+    const uint8_t* a, uint32_t max_a,
+    const uint8_t* b, uint32_t max_b,
+    int dir,
+    bool high_gc,
+    uint32_t& out_da,
+    uint32_t& out_db,
+    int32_t& out_gain,
+    uint32_t& out_mat
+) {
+    out_da = 0; out_db = 0; out_gain = 0; out_mat = 0;
+    uint32_t lim_a = std::min<uint32_t>(max_a, 148u);
+    uint32_t lim_b = std::min<uint32_t>(max_b, 148u);
+    if (lim_a < 4 || lim_b < 4) return;
+
+    constexpr int BW = 9;
+    constexpr int W = 2 * BW + 1; // 19
+    constexpr int32_t NEG = -10000000;
+    const int32_t m_sc = high_gc ? 82 : 91;
+    constexpr int32_t go = 290, ge = 24;
+
+    alignas(64) int32_t H_prev[32], E_arr[32], H_cur[32];
+    for (int d = 0; d < 32; ++d) { H_prev[d] = NEG; E_arr[d] = NEG; }
+    H_prev[BW] = 0;
+    for (int off = 1; off <= BW && off <= static_cast<int>(lim_b); ++off) {
+        H_prev[BW + off] = -(go + off * ge);
+    }
+
+    int32_t best_sc = 0;
+    uint32_t best_i = 0, best_j = 0;
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+    const __m128i rev16 = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+    const __m512i v_neg = _mm512_set1_epi32(NEG);
+    const __m512i v_goge = _mm512_set1_epi32(go + ge);
+    const __m512i v_ge1  = _mm512_set1_epi32(1 * ge);
+    const __m512i v_ge2  = _mm512_set1_epi32(2 * ge);
+    const __m512i v_ge4  = _mm512_set1_epi32(4 * ge);
+    const __m512i v_ge8  = _mm512_set1_epi32(8 * ge);
+    const __m512i v_zero = _mm512_setzero_si512();
+    const __m512i v_two  = _mm512_set1_epi32(2);
+    const __m512i v_msc  = _mm512_set1_epi32(m_sc);
+    const __m512i v_ts   = _mm512_set1_epi32(-10);
+    const __m512i v_tv   = _mm512_set1_epi32(-90);
+#endif
+
+    for (uint32_t i = 1; i <= lim_a; ++i) {
+        uint8_t ba = (dir > 0) ? a[i - 1] : *(a - static_cast<ptrdiff_t>(i));
+        if (ba >= 4) break;
+
+        for (int d = 0; d < W; ++d) H_cur[d] = NEG;
+        int32_t F = NEG;
+        int32_t row_max = NEG;
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        // Fast AVX-512 path when all 19 band cells are strictly inside [1, lim_b] and free of N bases:
+        if (i >= static_cast<uint32_t>(BW + 1) && i + static_cast<uint32_t>(BW) <= lim_b) {
+            int j0 = static_cast<int>(i) - BW; // >= 1, j_last = j0 + 18 <= lim_b
+            __m128i qb16;
+            uint8_t qb_tail[3];
+            bool has_n = false;
+            if (dir > 0) {
+                qb16 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + j0 - 1));
+                qb_tail[0] = b[j0 + 15]; qb_tail[1] = b[j0 + 16]; qb_tail[2] = b[j0 + 17];
+            } else {
+                qb16 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(b - (j0 + 15))), rev16);
+                qb_tail[0] = *(b - (j0 + 16)); qb_tail[1] = *(b - (j0 + 17)); qb_tail[2] = *(b - (j0 + 18));
+            }
+            if (_mm_cmplt_epu8_mask(qb16, _mm_set1_epi8(4)) != 0xFFFFu ||
+                qb_tail[0] >= 4 || qb_tail[1] >= 4 || qb_tail[2] >= 4) {
+                has_n = true;
+            }
+            if (!has_n) {
+                // Lanes d = 0..15 in 1 AVX-512 pass:
+                __m512i hp_up = _mm512_loadu_si512(H_prev + 1);
+                __m512i ea_up = _mm512_loadu_si512(E_arr + 1);
+                __m512i v_e   = _mm512_max_epi32(_mm512_sub_epi32(hp_up, v_goge), _mm512_sub_epi32(ea_up, v_ge1));
+                _mm512_store_si512(E_arr, v_e);
+
+                __m512i vx = _mm512_xor_si512(_mm512_cvtepu8_epi32(qb16), _mm512_set1_epi32(ba));
+                __mmask16 is_m  = _mm512_cmpeq_epi32_mask(vx, v_zero);
+                __mmask16 is_ts = _mm512_cmpeq_epi32_mask(vx, v_two);
+                __m512i v_sub = _mm512_mask_blend_epi32(is_ts, v_tv, v_ts);
+                v_sub = _mm512_mask_blend_epi32(is_m, v_sub, v_msc);
+
+                __m512i v_he = _mm512_max_epi32(_mm512_add_epi32(_mm512_load_si512(H_prev), v_sub), v_e);
+
+                // Exact 4-step Kogge-Stone F scan (d=0 has F = NEG, d=1..15 has seed v_he[d-1] - (go+ge)):
+                __m512i v_f = _mm512_alignr_epi32(_mm512_sub_epi32(v_he, v_goge), v_neg, 15);
+                v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 15), v_ge1));
+                v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 14), v_ge2));
+                v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 12), v_ge4));
+                v_f = _mm512_max_epi32(v_f, _mm512_sub_epi32(_mm512_alignr_epi32(v_f, v_neg, 8),  v_ge8));
+
+                __m512i v_val = _mm512_max_epi32(v_he, v_f);
+                _mm512_store_si512(H_cur, v_val);
+
+                alignas(64) int32_t f_tmp[16];
+                _mm512_store_si512(f_tmp, v_f);
+                F = f_tmp[15];
+
+                int32_t rmax16 = _mm512_reduce_max_epi32(v_val);
+                row_max = rmax16;
+                if (rmax16 > best_sc) {
+                    uint32_t eq_m = static_cast<uint32_t>(_mm512_cmpeq_epi32_mask(v_val, _mm512_set1_epi32(rmax16)));
+                    int bd = __builtin_ctz(eq_m);
+                    best_sc = rmax16;
+                    best_i = i;
+                    best_j = static_cast<uint32_t>(j0 + bd);
+                }
+
+                // Remaining 3 lanes d = 16, 17, 18:
+                for (int d = 16; d < W; ++d) {
+                    int32_t e_val = (d + 1 < W) ? std::max(H_prev[d + 1] - (go + ge), E_arr[d + 1] - ge) : NEG;
+                    E_arr[d] = e_val;
+                    F = std::max(H_cur[d - 1] - (go + ge), F - ge);
+                    uint8_t x = ba ^ qb_tail[d - 16];
+                    int32_t sub = (x == 0) ? m_sc : ((x == 2) ? -10 : -90);
+                    int32_t val = std::max({H_prev[d] + sub, e_val, F});
+                    H_cur[d] = val;
+                    if (val > row_max) row_max = val;
+                    if (val > best_sc) {
+                        best_sc = val;
+                        best_i = i;
+                        best_j = static_cast<uint32_t>(j0 + d);
+                    }
+                }
+
+                std::memcpy(H_prev, H_cur, W * sizeof(int32_t));
+                if (best_sc - row_max > 820) break;
+                continue;
+            }
+        }
+#endif
+        for (int d = 0; d < W; ++d) {
+            int j = static_cast<int>(i) + (d - BW);
+            if (j < 0 || j > static_cast<int>(lim_b)) continue;
+            if (j == 0) {
+                H_cur[d] = -(go + static_cast<int32_t>(i) * ge);
+                continue;
+            }
+            uint8_t bb = (dir > 0) ? b[j - 1] : *(b - j);
+            if (bb >= 4) { F = NEG; continue; }
+
+            int32_t e_val = NEG;
+            if (d + 1 < W) {
+                e_val = std::max(H_prev[d + 1] - (go + ge), E_arr[d + 1] - ge);
+            }
+            E_arr[d] = e_val;
+
+            if (d > 0) {
+                F = std::max(H_cur[d - 1] - (go + ge), F - ge);
+            } else {
+                F = NEG;
+            }
+
+            uint8_t x = ba ^ bb;
+            int32_t sub = (x == 0) ? m_sc : ((x == 2) ? -10 : -90);
+            int32_t val = std::max({H_prev[d] + sub, e_val, F});
+            H_cur[d] = val;
+            if (val > row_max) row_max = val;
+            if (val > best_sc) {
+                best_sc = val;
+                best_i = i;
+                best_j = static_cast<uint32_t>(j);
+            }
+        }
+        std::memcpy(H_prev, H_cur, W * sizeof(int32_t));
+        if (best_sc - row_max > 820) break;
+    }
+
+    if (best_sc >= 135 && best_i > 0 && best_j > 0) {
+        out_da = best_i; out_db = best_j; out_gain = best_sc;
+        out_mat = (std::min(best_i, best_j) * 74u) / 100u;
+    }
+}
+
+// 100% Bit-Exact CPU AVX-512 Counterpart of `gpu_batch_align_boxes_kernel`!
+inline void align_tiled_box_cpu_avx512(
+    const uint8_t* ptr_a, const uint8_t* msk_a, uint32_t len_a,
+    const uint8_t* ptr_b, const uint8_t* msk_b, uint32_t len_b,
+    bool high_gc, bool is_close, bool is_rescue,
+    std::vector<RawHSP>& out_hsps
+) {
+    if (len_a < 50 || len_b < 50) return;
+
+    const int32_t m_sc = high_gc ? 82 : 91;
+    const int32_t min_hsp = is_close ? 950 : (is_rescue ? 1850 : 1120);
+    const int32_t xdrop = is_close ? 360 : 680;
+    const uint32_t b_tile = (is_close || is_rescue) ? 3200u : 1536u;
+    constexpr uint32_t B_OVERLAP = 64u;
+    const uint32_t b_stride = b_tile - B_OVERLAP;
+
+    struct alignas(64) CpuTileScratch {
+        uint32_t s_table[8192];
+        uint32_t s_diag_cov[2048];
+        uint32_t s_diag_last[1024];
+        uint32_t s_scratch[1024];
+        uint8_t  s_cnt[1024];
+        CpuTileScratch() { std::fill(s_scratch, s_scratch + 1024, 0xFFFFFFFFu); }
+    };
+    static thread_local CpuTileScratch tls;
+    uint32_t* s_table     = tls.s_table;
+    uint32_t* s_diag_cov  = tls.s_diag_cov;
+    uint32_t* s_diag_last = tls.s_diag_last;
+    uint32_t* s_scratch   = tls.s_scratch;
+    uint8_t*  s_cnt       = tls.s_cnt;
+
+    std::memset(s_diag_cov, 0, 2048 * sizeof(uint32_t));
+
+    auto insert_seed_cpu = [&](uint32_t set_idx, uint32_t ent) {
+        uint8_t c = s_cnt[set_idx];
+        uint32_t* row = &s_table[set_idx << 3];
+        if (c < 8u) {
+            int pos = static_cast<int>(c);
+            while (pos > 0 && row[pos - 1] > ent) {
+                row[pos] = row[pos - 1];
+                --pos;
+            }
+            row[pos] = ent;
+            s_cnt[set_idx] = c + 1u;
+        } else if (ent < row[7]) {
+            int pos = 7;
+            while (pos > 0 && row[pos - 1] > ent) {
+                row[pos] = row[pos - 1];
+                --pos;
+            }
+            row[pos] = ent;
+        }
+    };
+
+    auto score_win_exact = [&](const uint8_t* a, const uint8_t* b, uint32_t cl) -> int32_t {
+        uint32_t dm = 0;
+        return score_ungapped_hoxd55(a, b, cl, high_gc, dm);
+    };
+
+    for (uint32_t b_start = 0; b_start < len_b; b_start += b_stride) {
+        uint32_t tile_len = std::min(b_tile, len_b - b_start);
+        if (tile_len < 24) break;
+
+        std::memset(tls.s_cnt, 0, sizeof(tls.s_cnt));
+        std::memset(tls.s_diag_last, 0, sizeof(tls.s_diag_last));
+
+        const uint8_t* tb = ptr_b + b_start;
+        const uint8_t* mb = msk_b + b_start;
+        uint32_t step_b = is_rescue ? 2u : 1u;
+        uint32_t off = 0;
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        if (!is_close && !is_rescue) {
+            alignas(64) uint32_t k1_arr[16], k2_arr[16], k3_arr[16];
+            for (; off + 15u + 22u <= tile_len; off += 16u) {
+                uint16_t m1 = 0, m2 = 0, m3 = 0;
+                extract_t123_batch16_avx512(tb, off, k1_arr, m1, k2_arr, m2, k3_arr, m3);
+                for (uint32_t lane = 0; lane < 16u; ++lane) {
+                    uint32_t cur_off = off + lane;
+                    if (cpu_is_masked_simple_repeat(tb, mb, cur_off)) continue;
+                    uint32_t bkeys[3];
+                    int nbk = 0;
+                    if (m1 & (1u << lane)) bkeys[nbk++] = k1_arr[lane];
+                    if (m2 & (1u << lane)) bkeys[nbk++] = k2_arr[lane];
+                    if (m3 & (1u << lane)) bkeys[nbk++] = k3_arr[lane];
+                    uint32_t seen_set[3], seen_ent[3];
+                    int n_uniq = 0;
+                    for (int m = 0; m < nbk; ++m) {
+                        uint32_t fk = bkeys[m];
+                        uint32_t set_idx = ((fk * 2654435761u) >> 22) & 1023u;
+                        uint32_t sig20 = (fk ^ (fk >> 11)) & 0xFFFFFu;
+                        if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
+                        uint32_t ent = (cur_off << 20) | sig20;
+                        bool dup = false;
+                        for (int q = 0; q < n_uniq; ++q) {
+                            if (seen_set[q] == set_idx && seen_ent[q] == ent) { dup = true; break; }
+                        }
+                        if (!dup) {
+                            seen_set[n_uniq] = set_idx;
+                            seen_ent[n_uniq] = ent;
+                            ++n_uniq;
+                            insert_seed_cpu(set_idx, ent);
+                        }
+                    }
+                }
+            }
+        }
+#endif
+        for (; off + 22u <= tile_len; off += step_b) {
+            if (cpu_is_masked_simple_repeat(tb, mb, off)) continue;
+            uint32_t bkeys[3];
+            int nbk = 0;
+            if (is_close) {
+                if (cpu_seed_close_syncmer_exact(tb, off, tile_len, bkeys[nbk])) ++nbk;
+                if ((off & 1u) == 0u && cpu_seed_codon_t3_exact(tb, off, tile_len, bkeys[nbk])) ++nbk;
+            } else {
+                if (cpu_seed_reg_t1_exact(tb, off, tile_len, bkeys[nbk])) ++nbk;
+                if (!is_rescue) {
+                    if (cpu_seed_reg_t2_exact(tb, off, tile_len, bkeys[nbk])) ++nbk;
+                    if (cpu_seed_codon_t3_exact(tb, off, tile_len, bkeys[nbk])) ++nbk;
+                }
+            }
+            uint32_t seen_set[3], seen_ent[3];
+            int n_uniq = 0;
+            for (int m = 0; m < nbk; ++m) {
+                uint32_t fk = bkeys[m];
+                uint32_t set_idx = ((fk * 2654435761u) >> 22) & 1023u;
+                uint32_t sig20 = (fk ^ (fk >> 11)) & 0xFFFFFu;
+                if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
+                uint32_t ent = (off << 20) | sig20;
+                bool dup = false;
+                for (int q = 0; q < n_uniq; ++q) {
+                    if (seen_set[q] == set_idx && seen_ent[q] == ent) { dup = true; break; }
+                }
+                if (!dup) {
+                    seen_set[n_uniq] = set_idx;
+                    seen_ent[n_uniq] = ent;
+                    ++n_uniq;
+                    insert_seed_cpu(set_idx, ent);
+                }
+            }
+        }
+
+        // Pad unused ways with 0xFFFFFFFFu and poison/compact sets with >= 4 identical sig20 entries!
+        for (uint32_t s = 0; s < 1024u; ++s) {
+            uint8_t c = s_cnt[s];
+            uint32_t* row = &s_table[s << 3];
+            for (uint8_t w = c; w < 8u; ++w) row[w] = 0xFFFFFFFFu;
+            if (c < 4u) continue;
+            uint32_t tmp[8];
+            int out_w = 0;
+            for (int w = 0; w < static_cast<int>(c); ++w) {
+                uint32_t sig = row[w] & 0xFFFFFu;
+                int cnt = 0;
+                for (int u = 0; u < static_cast<int>(c); ++u) {
+                    if ((row[u] & 0xFFFFFu) == sig) ++cnt;
+                }
+                if (cnt < 4) tmp[out_w++] = row[w];
+            }
+            for (int w = 0; w < 8; ++w) row[w] = (w < out_w) ? tmp[w] : 0xFFFFFFFFu;
+            s_cnt[s] = static_cast<uint8_t>(out_w);
+        }
+
+        // Scan A in exact 256-thread chunks matching GPU blockDim.x = 256!
+        uint32_t step_a = is_rescue ? 2u : 1u;
+        uint16_t chunk_hits[256][12];
+        uint8_t  chunk_nhits[256];
+        uint16_t active_t[256];
+        uint16_t trig_masks[256];
+        uint16_t dirty_ds[1024];
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        const __m256i v_mask20 = _mm256_set1_epi32(0xFFFFF);
+#endif
+
+        auto probe_one_pos = [&](uint32_t t, const uint32_t* keys, int n_keys, int& n_act) {
+            uint16_t* my_hits = chunk_hits[t];
+            int n_hits = 0;
+            for (int ki = 0; ki < n_keys; ++ki) {
+                uint32_t fk = keys[ki];
+                bool kt3 = (!is_close && !is_rescue && ((fk >> 20) == 2u));
+                uint32_t set_idx = ((fk * 2654435761u) >> 22) & 1023u;
+                if (s_cnt[set_idx] == 0u) continue;
+                uint32_t sig20 = (fk ^ (fk >> 11)) & 0xFFFFFu;
+                if (sig20 == 0xFFFFFu) sig20 = 0xFFFFEu;
+                const uint32_t* row = &s_table[set_idx << 3];
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+                __m256i v_row = _mm256_load_si256(reinterpret_cast<const __m256i*>(row));
+                uint32_t hm = static_cast<uint32_t>(
+                    _mm256_cmpeq_epi32_mask(_mm256_and_si256(v_row, v_mask20), _mm256_set1_epi32(static_cast<int32_t>(sig20)))
+                );
+                while (hm) {
+                    int w = __builtin_ctz(hm);
+                    hm &= hm - 1u;
+                    uint16_t off_b = static_cast<uint16_t>(row[w] >> 20);
+                    int found = -1;
+                    for (int q = 0; q < n_hits; ++q) {
+                        if ((my_hits[q] & 0xFFFu) == off_b) { found = q; break; }
+                    }
+                    if (found >= 0) {
+                        if (kt3) my_hits[found] |= (1u << 12);
+                    } else if (n_hits < 12) {
+                        my_hits[n_hits++] = off_b | (kt3 ? static_cast<uint16_t>(1u << 12) : 0u);
+                    }
+                }
+#else
+                for (int w = 0; w < 8; ++w) {
+                    uint32_t entry = row[w];
+                    if (entry == 0xFFFFFFFFu) break;
+                    if ((entry & 0xFFFFFu) != sig20) continue;
+                    uint16_t off_b = static_cast<uint16_t>(entry >> 20);
+                    int found = -1;
+                    for (int q = 0; q < n_hits; ++q) {
+                        if ((my_hits[q] & 0xFFFu) == off_b) { found = q; break; }
+                    }
+                    if (found >= 0) {
+                        if (kt3) my_hits[found] |= (1u << 12);
+                    } else if (n_hits < 12) {
+                        my_hits[n_hits++] = off_b | (kt3 ? static_cast<uint16_t>(1u << 12) : 0u);
+                    }
+                }
+#endif
+            }
+            if (n_hits > 0) {
+                for (int i = 1; i < n_hits; ++i) {
+                    uint16_t v = my_hits[i];
+                    int j = i - 1;
+                    while (j >= 0 && (my_hits[j] & 0xFFFu) > (v & 0xFFFu)) {
+                        my_hits[j + 1] = my_hits[j];
+                        --j;
+                    }
+                    my_hits[j + 1] = v;
+                }
+                chunk_nhits[t] = static_cast<uint8_t>(n_hits);
+                active_t[n_act++] = static_cast<uint16_t>(t);
+            }
+        };
+
+        for (uint32_t base_a = 0; base_a + 22u <= len_a; base_a += 256u * step_a) {
+            int n_act = 0;
+            uint32_t t = 0;
+
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+            if (!is_close && !is_rescue) {
+                alignas(64) uint32_t k1_arr[16], k2_arr[16], k3_arr[16];
+                for (; t + 16u <= 256u && base_a + t + 15u + 22u <= len_a; t += 16u) {
+                    uint16_t m1 = 0, m2 = 0, m3 = 0;
+                    extract_t123_batch16_avx512(ptr_a, base_a + t, k1_arr, m1, k2_arr, m2, k3_arr, m3);
+                    for (uint32_t lane = 0; lane < 16u; ++lane) {
+                        uint32_t pa = base_a + t + lane;
+                        if (cpu_is_masked_simple_repeat(ptr_a, msk_a, pa)) continue;
+                        uint32_t keys[3];
+                        int nk = 0;
+                        if (m1 & (1u << lane)) keys[nk++] = k1_arr[lane];
+                        if (m2 & (1u << lane)) keys[nk++] = k2_arr[lane];
+                        if (m3 & (1u << lane)) keys[nk++] = k3_arr[lane];
+                        if (nk > 0) probe_one_pos(t + lane, keys, nk, n_act);
+                    }
+                }
+            }
+#endif
+            for (; t < 256u; ++t) {
+                uint32_t pa = base_a + t * step_a;
+                if (pa + 22u > len_a) break;
+                if (cpu_is_masked_simple_repeat(ptr_a, msk_a, pa)) continue;
+                uint32_t keys[3];
+                int nk = 0;
+                if (is_close) {
+                    if (cpu_seed_close_syncmer_exact(ptr_a, pa, len_a, keys[nk])) ++nk;
+                    if ((pa & 1u) == 0u && cpu_seed_codon_t3_exact(ptr_a, pa, len_a, keys[nk])) ++nk;
+                } else {
+                    if (cpu_seed_reg_t1_exact(ptr_a, pa, len_a, keys[nk])) ++nk;
+                    if (!is_rescue) {
+                        if (cpu_seed_reg_t2_exact(ptr_a, pa, len_a, keys[nk])) ++nk;
+                        if (cpu_seed_codon_t3_exact(ptr_a, pa, len_a, keys[nk])) ++nk;
+                    }
+                }
+                if (nk > 0) probe_one_pos(t, keys, nk, n_act);
+            }
+
+            if (n_act == 0) continue;
+
+            // Phase 1: Sparse s_scratch min(pa)
+            int n_dirty = 0;
+            for (int ai = 0; ai < n_act; ++ai) {
+                uint32_t ti = active_t[ai];
+                uint32_t pa = base_a + ti * step_a;
+                int nh = chunk_nhits[ti];
+                for (int h = 0; h < nh; ++h) {
+                    uint32_t pb = b_start + (chunk_hits[ti][h] & 0xFFFu);
+                    uint32_t raw_qd = (pa + len_b - pb) >> (is_close ? 2 : 3);
+                    uint32_t dslot = raw_qd % 1018u + 2u;
+                    if (s_scratch[dslot] == 0xFFFFFFFFu) dirty_ds[n_dirty++] = static_cast<uint16_t>(dslot);
+                    if (pa < s_scratch[dslot]) s_scratch[dslot] = pa;
+                }
+            }
+
+            // Phase 2: Read-only deterministic trigger check
+            bool any_trig = false;
+            for (int ai = 0; ai < n_act; ++ai) {
+                uint32_t ti = active_t[ai];
+                uint32_t pa = base_a + ti * step_a;
+                int nh = chunk_nhits[ti];
+                uint16_t tmask = 0u;
+                for (int h = 0; h < nh; ++h) {
+                    uint32_t off_b = chunk_hits[ti][h] & 0xFFFu;
+                    bool is_codon_t3 = (chunk_hits[ti][h] >> 12) != 0;
+                    uint32_t pb = b_start + off_b;
+                    uint32_t raw_qd = (pa + len_b - pb) >> (is_close ? 2 : 3);
+                    uint32_t dslot_cov = raw_qd % 2042u + 2u;
+                    uint32_t qd_tag = (raw_qd / 2042u) + 1u;
+
+                    uint32_t cur_cov = s_diag_cov[dslot_cov];
+                    if ((cur_cov >> 16) == qd_tag) {
+                        uint32_t cov_end = cur_cov & 0xFFFFu;
+                        if (pa < cov_end && cov_end <= pa + 1200u) continue;
+                    }
+
+                    uint32_t dslot = raw_qd % 1018u + 2u;
+                    bool trig = is_close;
+                    if (!trig) {
+                        auto check_ds = [&](uint32_t ds) -> bool {
+                            uint32_t prev_p1 = s_diag_last[ds];
+                            if (prev_p1 > 0u) {
+                                uint32_t d0 = pa - (prev_p1 - 1u);
+                                if (d0 >= 3u && d0 <= 280u) return true;
+                            }
+                            uint32_t first_pa = s_scratch[ds];
+                            if (first_pa < pa) {
+                                uint32_t d1 = pa - first_pa;
+                                if (d1 >= 3u && d1 <= 280u) return true;
+                            }
+                            return false;
+                        };
+                        trig = check_ds(dslot);
+                        if (!trig && !is_rescue) {
+                            trig = check_ds(dslot - 1u) || check_ds(dslot + 1u);
+                        }
+                        if (!trig && !is_rescue) {
+                            uint32_t sh = std::min({12u, pa, pb});
+                            uint32_t pla = pa - sh, plb = pb - sh;
+                            uint32_t cl = std::min({is_codon_t3 ? 38u : 48u, len_a - pla, len_b - plb});
+                            int32_t req = is_codon_t3 ? 1040 : 1140;
+                            if (cl >= 32u && score_win_exact(ptr_a + pla, ptr_b + plb, cl) >= req) {
+                                trig = true;
+                            }
+                        }
+                    }
+
+                    if (trig) {
+                        uint32_t sh = std::min({12u, pa, pb});
+                        uint32_t pla = pa - sh, plb = pb - sh;
+                        uint32_t cl = std::min({44u, len_a - pla, len_b - plb});
+                        if (cl >= 22u && score_win_exact(ptr_a + pla, ptr_b + plb, cl) >= 440) {
+                            tmask |= static_cast<uint16_t>(1u << h);
+                        }
+                    }
+                }
+                trig_masks[ai] = tmask;
+                if (tmask) any_trig = true;
+            }
+
+            // Reset Phase-1 s_scratch dirty slots
+            for (int di = 0; di < n_dirty; ++di) s_scratch[dirty_ds[di]] = 0xFFFFFFFFu;
+            n_dirty = 0;
+
+            // Phase 3: Elect smallest (pa << 12) | off_b winner per diagonal & run AVX-512 X-drop + gapped extend!
+            if (any_trig) {
+                for (int ai = 0; ai < n_act; ++ai) {
+                    uint16_t tm = trig_masks[ai];
+                    if (!tm) continue;
+                    uint32_t ti = active_t[ai];
+                    uint32_t pa = base_a + ti * step_a;
+                    int nh = chunk_nhits[ti];
+                    for (int h = 0; h < nh; ++h) {
+                        if (!(tm & (1u << h))) continue;
+                        uint32_t off_b = chunk_hits[ti][h] & 0xFFFu;
+                        uint32_t pb = b_start + off_b;
+                        uint32_t raw_qd = (pa + len_b - pb) >> (is_close ? 2 : 3);
+                        uint32_t dslot = raw_qd % 1018u + 2u;
+                        uint32_t cand = (pa << 12) | off_b;
+                        if (s_scratch[dslot] == 0xFFFFFFFFu) dirty_ds[n_dirty++] = static_cast<uint16_t>(dslot);
+                        if (cand < s_scratch[dslot]) s_scratch[dslot] = cand;
+                    }
+                }
+
+                for (int ai = 0; ai < n_act; ++ai) {
+                    uint16_t tm = trig_masks[ai];
+                    if (!tm) continue;
+                    uint32_t ti = active_t[ai];
+                    uint32_t pa = base_a + ti * step_a;
+                    int nh = chunk_nhits[ti];
+                    for (int h = 0; h < nh; ++h) {
+                        if (!(tm & (1u << h))) continue;
+                        uint32_t off_b = chunk_hits[ti][h] & 0xFFFu;
+                        uint32_t pb = b_start + off_b;
+                        uint32_t raw_qd = (pa + len_b - pb) >> (is_close ? 2 : 3);
+                        uint32_t dslot = raw_qd % 1018u + 2u;
+                        if (s_scratch[dslot] != ((pa << 12) | off_b)) continue;
+
+                        uint32_t ble = 0, blm = 0, bre = 0, brm = 0;
+                        int32_t best_l = 0, best_r = 0;
+                        cpu_xdrop_extend_exact(ptr_a, len_a, ptr_b, len_b, pa, pb, m_sc, xdrop, ble, best_l, blm, bre, best_r, brm);
+
+                        uint32_t hsa = pa - ble, hea = pa + bre;
+                        uint32_t hsb = pb - ble, heb = pb + bre;
+                        int32_t hsc = best_l + best_r;
+                        uint32_t hmat = blm + brm;
+
+                        if (hsc >= 850) {
+                            uint32_t lda, ldb, lgm; int32_t lsc;
+                            cpu_gapped_extend_end_w19_exact(ptr_a + hsa, hsa, ptr_b + hsb, hsb, -1, high_gc, lda, ldb, lsc, lgm);
+                            hsa -= lda; hsb -= ldb; hsc += lsc; hmat += lgm;
+
+                            uint32_t rda, rdb, rgm; int32_t rsc;
+                            cpu_gapped_extend_end_w19_exact(ptr_a + hea, len_a - hea, ptr_b + heb, len_b - heb, +1, high_gc, rda, rdb, rsc, rgm);
+                            hea += rda; heb += rdb; hsc += rsc; hmat += rgm;
+                        }
+
+                        if (hsc >= min_hsp) {
+                            uint32_t dslot_cov = raw_qd % 2042u + 2u;
+                            uint32_t qd_tag = (raw_qd / 2042u) + 1u;
+                            uint32_t packed_cov = (qd_tag << 16) | std::min<uint32_t>(65535u, hea);
+                            s_diag_cov[dslot_cov]      = std::max(s_diag_cov[dslot_cov], packed_cov);
+                            s_diag_cov[dslot_cov - 1u] = std::max(s_diag_cov[dslot_cov - 1u], packed_cov);
+                            s_diag_cov[dslot_cov + 1u] = std::max(s_diag_cov[dslot_cov + 1u], packed_cov);
+                            out_hsps.push_back(RawHSP{hsa, hea, hsb, heb, hsc, hmat});
+                        }
+                    }
+                }
+
+                for (int di = 0; di < n_dirty; ++di) s_scratch[dirty_ds[di]] = 0xFFFFFFFFu;
+            }
+
+            // Phase 4: Commit max(pa + 1) into s_diag_last
+            for (int ai = 0; ai < n_act; ++ai) {
+                uint32_t ti = active_t[ai];
+                uint32_t pa = base_a + ti * step_a;
+                int nh = chunk_nhits[ti];
+                for (int h = 0; h < nh; ++h) {
+                    uint32_t pb = b_start + (chunk_hits[ti][h] & 0xFFFu);
+                    uint32_t raw_qd = (pa + len_b - pb) >> (is_close ? 2 : 3);
+                    uint32_t dslot = raw_qd % 1018u + 2u;
+                    s_diag_last[dslot] = std::max(s_diag_last[dslot], pa + 1u);
+                }
+            }
         }
     }
 }

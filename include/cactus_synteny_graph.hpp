@@ -2304,25 +2304,52 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
     } else
 #endif
     {
-        #pragma omp parallel for schedule(dynamic, 16)
-        for (size_t ji = 0; ji < jobs.size(); ++ji) {
-            const auto& jb = jobs[ji];
-            auto& segs = per_job_segs[ji];
-            if (jb.is_close) {
-                align_window_close(
+        #pragma omp parallel
+        {
+            std::vector<GPUBatchBox> sub_boxes;
+            std::vector<RawHSP> box_hsps;
+            sub_boxes.reserve(8);
+            box_hsps.reserve(256);
+
+            #pragma omp for schedule(dynamic, 16)
+            for (size_t ji = 0; ji < jobs.size(); ++ji) {
+                const auto& jb = jobs[ji];
+                auto& segs = per_job_segs[ji];
+                int32_t bmin = jb.is_close ? 1320 : 1420;
+                sub_boxes.clear();
+                append_tiled_gpu_box(
+                    sub_boxes, static_cast<int>(ji),
                     genomes[jb.src_sp], jb.src_ctg, jb.ssa, jb.sea,
                     genomes[jb.dst_sp], jb.dst_ctg, jb.dsa, jb.dea,
-                    jb.strand, 1320, 0, false, segs
+                    jb.strand, jb.is_close, false, bmin, jb.is_close ? 0 : 1
                 );
-            } else {
-                align_window_distant(
-                    genomes[jb.src_sp], jb.src_ctg, jb.ssa, jb.sea,
-                    genomes[jb.dst_sp], jb.dst_ctg, jb.dsa, jb.dea,
-                    jb.strand, false, DistantStrategy::IDEA1_MULTISEED_GAPPED,
-                    1420, 1, false, segs
-                );
+                for (const auto& bx : sub_boxes) {
+                    uint32_t len_a = bx.ea - bx.sa;
+                    uint32_t len_b = bx.eb - bx.sb;
+                    const auto& ca = genomes[bx.sp_a].contigs[bx.ctg_a];
+                    const auto& cb = genomes[bx.sp_b].contigs[bx.ctg_b];
+                    uint32_t rc_off = (bx.strand == '+') ? bx.sb : (bx.tot_b - bx.eb);
+                    const uint8_t* pa_ptr = ca.seq2b.data() + bx.sa;
+                    const uint8_t* ma_ptr = ca.softmask.data() + bx.sa;
+                    const uint8_t* pb_ptr = (bx.strand == '+') ? (cb.seq2b.data() + bx.sb) : (cb.rc_seq2b.data() + rc_off);
+                    const uint8_t* mb_ptr = (bx.strand == '+') ? (cb.softmask.data() + bx.sb) : (cb.rc_mask.data() + rc_off);
+
+                    box_hsps.clear();
+                    align_tiled_box_cpu_avx512(
+                        pa_ptr, ma_ptr, len_a,
+                        pb_ptr, mb_ptr, len_b,
+                        bx.high_gc != 0, bx.is_close != 0, bx.is_rescue != 0,
+                        box_hsps
+                    );
+                    if (box_hsps.empty() && (len_a > 3800u || len_b > 3800u)) continue;
+                    chain_hsps_to_segments(
+                        box_hsps, pa_ptr, pb_ptr, bx.tot_b, bx.sa, bx.sb, len_b,
+                        bx.sp_a, bx.ctg_a, bx.sp_b, bx.ctg_b, bx.strand, bx.high_gc != 0,
+                        bx.min_score, bx.source_mode, false, true, segs, len_a
+                    );
+                }
+                deduplicate_pair_segments(segs);
             }
-            deduplicate_pair_segments(segs);
         }
     }
 

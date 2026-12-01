@@ -467,7 +467,7 @@ static int cmd_run(int argc, char** argv) {
     std::ofstream js(out_json);
     js << std::fixed << std::setprecision(4)
        << "{\n"
-       << "  \"software\": \"NeoWGA_v2.2\",\n"
+       << "  \"software\": \"NeoWGA_v2.3\",\n"
        << "  \"complexity_mode\": \"" << (legacy_on2 ? "Legacy_O(N^2)" : "Strict_O(N)") << "\",\n"
        << "  \"backend\": \"" << (use_gpu ? "CUDA_MultiGPU" : "CPU_AVX512") << "\",\n"
        << "  \"threads\": " << threads << ",\n"
