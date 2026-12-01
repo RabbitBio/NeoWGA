@@ -164,7 +164,7 @@ def main():
     prep_info = rebuild_avian2b_cache()
     ann_summary = json.load(open(BIO_SUM))
     res = {
-        "software": "NeoWGA_v2.3_SOTA",
+        "software": "NeoWGA_v2.4_SOTA",
         "dataset": "p3_10birds_11_19gb_independent_biological_validation",
         "cold_prep_72c": prep_info,
         "annotations_summary": ann_summary,

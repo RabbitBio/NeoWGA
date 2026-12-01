@@ -1642,10 +1642,16 @@ inline void build_maf_blocks_for_synteny_unit(
     };
 
     for (auto& [msp, vec] : by_mem) {
-        // Select direct orthologous segments BEFORE stepping-stone relays (`source_mode == 3`), adjudicating breakpoints to ±0 bp!
-        std::sort(vec.begin(), vec.end(), [](const AlignSegment* a, const AlignSegment* b) {
-            bool ra = (a->source_mode == 3), rb = (b->source_mode == 3);
-            if (ra != rb) return !ra;
+        // Strict monotone tier priority: Primary Pass-1 (`0,1`) > Intron-Slot (`2`) > Pass-1.5 Hole Rescue (`4`) > Relay (`3`)!
+        auto seg_tier = [](uint8_t m) -> int {
+            if (m <= 1) return 0;
+            if (m == 2) return 1;
+            if (m == 4) return 2;
+            return 3;
+        };
+        std::sort(vec.begin(), vec.end(), [&](const AlignSegment* a, const AlignSegment* b) {
+            int ta = seg_tier(a->source_mode), tb = seg_tier(b->source_mode);
+            if (ta != tb) return ta < tb;
             if (a->score != b->score) return a->score > b->score;
             return (a->end_a - a->start_a) > (b->end_a - b->start_a);
         });
@@ -1666,7 +1672,7 @@ inline void build_maf_blocks_for_synteny_unit(
                 uint32_t ov_e = std::min(raw_ea, ex.hea);
                 uint32_t ov_l = (ov_e > ov_s) ? (ov_e - ov_s) : 0u;
                 bool diff_locus = (ex.seg->ctg_b != s->ctg_b || ex.seg->strand != s->strand);
-                if (!diff_locus && ov_l >= 8u && ov_l <= 6000u && s->source_mode != 3 && ex.seg->source_mode != 3) {
+                if (!diff_locus && ov_l >= 8u && ov_l <= 6000u && s->source_mode <= 2 && ex.seg->source_mode <= 2) {
                     auto [p_ex_s, p_ex_e] = ex.map_a2b.project_subslice(ov_s, ov_e);
                     auto [p_nw_s, p_nw_e] = cand_ts.map_a2b.project_subslice(ov_s, ov_e);
                     if (std::abs(static_cast<int64_t>(p_ex_s) - static_cast<int64_t>(p_nw_s)) > 20 ||
@@ -1675,7 +1681,7 @@ inline void build_maf_blocks_for_synteny_unit(
                     }
                 }
 
-                if (diff_locus && ov_l >= 8u && ov_l <= 6000u) {
+                if (diff_locus && s->source_mode <= 2 && ov_l >= 8u && ov_l <= 6000u) {
                     int32_t sum_ex  = score_profile_on_hub(ex, ov_s, ov_e, prof_ex);
                     int32_t sum_new = score_profile_on_hub(cand_ts, ov_s, ov_e, prof_new);
 
@@ -1957,12 +1963,14 @@ inline void build_maf_blocks_for_synteny_unit(
         }
         ts.o_at_hub[L] = std::max(ts.o_at_hub[L], cur_o);
 
-        // Mild Smith-Waterman terminal tail shaving (<=160 bp): trims negative-scoring HSP over-extensions at breakpoints
+        // Mild Smith-Waterman terminal tail shaving (<=160 bp): trims negative-scoring HSP over-extensions at breakpoints,
+        // locking boundary once >= +1,600 of genuine conserved exon/UCE (`>= ~22 bp`) is entered!
         uint32_t max_trim_l = (L > 64u) ? std::min<uint32_t>(L - 32u, 160u) : 0u;
         int32_t pref = 0, min_pref = 0;
         uint32_t trim_l = 0;
         for (uint32_t i = 0; i < max_trim_l; ++i) {
             pref += base_sc[i];
+            if (pref >= 1600) break;
             if (pref < min_pref - 185) { min_pref = pref; trim_l = i + 1u; }
         }
         uint32_t rem_L = L - trim_l;
@@ -1971,6 +1979,7 @@ inline void build_maf_blocks_for_synteny_unit(
         uint32_t trim_r = 0;
         for (uint32_t i = 1; i <= max_trim_r; ++i) {
             suff += base_sc[L - i];
+            if (suff >= 1600) break;
             if (suff < min_suff - 185) { min_suff = suff; trim_r = i; }
         }
 

@@ -377,7 +377,7 @@ static int cmd_run(int argc, char** argv) {
     double gup1 = 0.0;
     auto block_edges = avian::align_all_synteny_blocks(genomes, syn_blocks, div_mat, use_gpu, gup1, gpu_kern_sec, gpu_ctx_ptr);
     gpu_up_sec += gup1;
-    size_t rescued_short_ctgs = avian::rescue_unplaced_short_contigs_pass15(genomes, div_mat, syn_blocks, block_edges);
+    size_t rescued_short_ctgs = avian::rescue_unplaced_short_contigs_pass15(genomes, div_mat, syn_blocks, block_edges, next_blk_id);
     auto t_s2b_1 = std::chrono::steady_clock::now();
     double block_align_sec = std::chrono::duration<double>(t_s2b_1 - t_s2b_0).count();
     const size_t pass1_blocks = syn_blocks.size();
@@ -467,7 +467,7 @@ static int cmd_run(int argc, char** argv) {
     std::ofstream js(out_json);
     js << std::fixed << std::setprecision(4)
        << "{\n"
-       << "  \"software\": \"NeoWGA_v2.3\",\n"
+       << "  \"software\": \"NeoWGA_v2.4\",\n"
        << "  \"complexity_mode\": \"" << (legacy_on2 ? "Legacy_O(N^2)" : "Strict_O(N)") << "\",\n"
        << "  \"backend\": \"" << (use_gpu ? "CUDA_MultiGPU" : "CPU_AVX512") << "\",\n"
        << "  \"threads\": " << threads << ",\n"

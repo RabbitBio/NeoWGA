@@ -889,10 +889,10 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
         std::vector<std::pair<uint32_t, uint32_t>> knots;
     };
 
-    struct OppIv {
+    struct RearrIv {
         uint32_t ctg_u, ctg_v;
         uint8_t rm;
-        uint32_t su, eu;
+        uint32_t su, eu, sv, ev;
     };
 
     struct AcceptedIv { uint32_t s, e; int32_t w; uint32_t other_ctg; uint8_t rm; };
@@ -921,7 +921,7 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             if (pending.size() >= 48) rebuild();
         }
 
-        bool is_shadowed(uint32_t s, uint32_t e, int32_t w, uint32_t octg, uint8_t rm) const {
+        bool is_shadowed(uint32_t s, uint32_t e, int32_t w, uint32_t octg, uint8_t rm, bool cross_ctg_only = false) const {
             uint32_t span = std::max(1u, e - s);
             uint64_t dom_ov = 0;
             if (!sorted.empty()) {
@@ -934,7 +934,8 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                     if (pref_max_e[hi] <= s) break;
                     const auto& iv = sorted[hi];
                     if (iv.e <= s) continue;
-                    if (iv.other_ctg == octg && iv.rm != rm) continue;
+                    if (cross_ctg_only && iv.other_ctg == octg) continue;
+                    if (!cross_ctg_only && iv.other_ctg == octg && iv.rm != rm) continue;
                     if (iv.w * 10 < w * 16) continue;
                     uint32_t os = std::max(s, iv.s);
                     uint32_t oe = std::min(e, iv.e);
@@ -943,7 +944,8 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             }
             for (const auto& iv : pending) {
                 if (iv.s >= e || iv.e <= s) continue;
-                if (iv.other_ctg == octg && iv.rm != rm) continue;
+                if (cross_ctg_only && iv.other_ctg == octg) continue;
+                if (!cross_ctg_only && iv.other_ctg == octg && iv.rm != rm) continue;
                 if (iv.w * 10 < w * 16) continue;
                 uint32_t os = std::max(s, iv.s);
                 uint32_t oe = std::min(e, iv.e);
@@ -1150,10 +1152,16 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                             nc.has_clean_key = (h.gtype != 1u);
                             nc.has_unique_1to1 = (h.is_unique_1to1 != 0);
                             nc.knots.push_back({h.pos_u, h.pos_v});
-                            if (open_chains.size() >= 12) {
+                            if (open_chains.size() >= 48) {
                                 size_t weakest = 0;
+                                auto dec_sc = [&](const LocalChain& oc) -> int64_t {
+                                    int64_t age = (h.pos_u > oc.last_u) ? static_cast<int64_t>((h.pos_u - oc.last_u) >> 9) : 0;
+                                    return static_cast<int64_t>(oc.distinct_loci) * 8 + oc.raw_hits - age;
+                                };
+                                int64_t w_sc = dec_sc(open_chains[0]);
                                 for (size_t oc = 1; oc < open_chains.size(); ++oc) {
-                                    if (open_chains[oc].distinct_loci < open_chains[weakest].distinct_loci) weakest = oc;
+                                    int64_t c_sc = dec_sc(open_chains[oc]);
+                                    if (c_sc < w_sc) { w_sc = c_sc; weakest = oc; }
                                 }
                                 flush_chain(open_chains[weakest]);
                                 open_chains.erase(open_chains.begin() + static_cast<std::ptrdiff_t>(weakest));
@@ -1177,13 +1185,18 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                 return a.sv < b.sv;
             });
 
-            std::vector<OppIv> strong_opp;
-            strong_opp.reserve(raw_chains.size() / 4 + 4);
+            std::vector<RearrIv> strong_rearr;
+            strong_rearr.reserve(raw_chains.size() / 2 + 4);
             for (const auto& rc : raw_chains) {
-                if (rc.distinct_loci >= 3 && (rc.eu - rc.su) >= 1200u) {
-                    strong_opp.push_back(OppIv{rc.ctg_u, rc.ctg_v, rc.rel_minus, rc.su, rc.eu});
+                if (rc.distinct_loci >= 3 && (rc.eu - rc.su) >= 900u) {
+                    strong_rearr.push_back(RearrIv{rc.ctg_u, rc.ctg_v, rc.rel_minus, rc.su, rc.eu, rc.sv, rc.ev});
                 }
             }
+            std::sort(strong_rearr.begin(), strong_rearr.end(), [](const RearrIv& x, const RearrIv& y) {
+                if (x.ctg_u != y.ctg_u) return x.ctg_u < y.ctg_u;
+                if (x.ctg_v != y.ctg_v) return x.ctg_v < y.ctg_v;
+                return x.su < y.su;
+            });
 
             auto& sc_out = bucket_super[bk];
             sc_out.reserve(raw_chains.size());
@@ -1200,27 +1213,34 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                             ? (static_cast<int64_t>(rc.sv) - static_cast<int64_t>(prev.ev))
                             : (static_cast<int64_t>(prev.sv) - static_cast<int64_t>(rc.ev));
                         int64_t max_g = std::max<int64_t>(0, std::max(gu, gv));
-                        bool crosses_inversion = false;
-                        if (gu > 1200 && !strong_opp.empty()) {
-                            uint8_t opp_rm = static_cast<uint8_t>(1u - prev.rel_minus);
-                            OppIv key_lo{prev.ctg_u, prev.ctg_v, opp_rm, 0u, 0u};
+                        bool crosses_rearrangement = false;
+                        if (gu > 1200 && !strong_rearr.empty()) {
+                            RearrIv key_lo{prev.ctg_u, prev.ctg_v, 0u, 0u, 0u, 0u, 0u};
                             auto it = std::lower_bound(
-                                strong_opp.begin(), strong_opp.end(), key_lo,
-                                [](const OppIv& x, const OppIv& y) {
+                                strong_rearr.begin(), strong_rearr.end(), key_lo,
+                                [](const RearrIv& x, const RearrIv& y) {
                                     if (x.ctg_u != y.ctg_u) return x.ctg_u < y.ctg_u;
-                                    if (x.ctg_v != y.ctg_v) return x.ctg_v < y.ctg_v;
-                                    return x.rm < y.rm;
+                                    return x.ctg_v < y.ctg_v;
                                 }
                             );
-                            for (; it != strong_opp.end() && it->ctg_u == prev.ctg_u &&
-                                   it->ctg_v == prev.ctg_v && it->rm == opp_rm; ++it) {
+                            for (; it != strong_rearr.end() && it->ctg_u == prev.ctg_u &&
+                                   it->ctg_v == prev.ctg_v; ++it) {
                                 if (it->su >= rc.su) break;
                                 uint32_t ou_s = std::max(prev.eu, it->su);
                                 uint32_t ou_e = std::min(rc.su, it->eu);
-                                if (ou_e > ou_s + 1000u) { crosses_inversion = true; break; }
+                                if (ou_e <= ou_s + 800u) continue;
+                                if (it->rm != prev.rel_minus) {
+                                    crosses_rearrangement = true; break;
+                                }
+                                bool out_of_order_v = (prev.rel_minus == 0)
+                                    ? (it->ev > rc.sv + 1500u || it->sv + 1500u < prev.ev)
+                                    : (it->sv + 1500u < rc.ev || it->ev > prev.sv + 1500u);
+                                if (out_of_order_v) {
+                                    crosses_rearrangement = true; break;
+                                }
                             }
                         }
-                        if (!crosses_inversion &&
+                        if (!crosses_rearrangement &&
                             gu >= -4000 && gu <= 240000 && gv >= -4000 && gv <= 240000 &&
                             std::abs(gu - gv) <= std::max<int64_t>(42000, static_cast<int64_t>(max_g * 0.45))) {
                             prev.eu = std::max(prev.eu, rc.eu);
@@ -1269,12 +1289,17 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             return a.rel_minus < b.rel_minus;
         });
 
-        // Dual AccList: `acc_*_full` blocks off-chromosome paralogs on large (>120 kb) scaffolds across AGP gaps,
-        // while `acc_*_ungapped` leaves >=80 bp NCBI AGP `NNNN` holes open ONLY for short (<=120 kb) unplaced contigs!
+        // Triple AccList:
+        //   - `acc_*_full`     : blocks off-chromosome paralogs across full spans `[su, eu]` on large (>120 kb) scaffolds
+        //   - `acc_*_ungapped` : leaves >=80 bp NCBI AGP `NNNN` holes open ONLY for short (<=120 kb) unplaced contigs
+        //   - `acc_*_knot`     : leaves >12 kb UNANCHORED inter-knot gaps open ONLY for same-chromosome (`other_ctg == octg`)
+        //                        shuffled/transposed sub-scaffolds (e.g. Turkey `melGal5` / Quail `cotJap2` scaffold shuffles)!
         std::vector<AccList> acc_u_full(bundles[u].genome.contigs.size());
         std::vector<AccList> acc_v_full(bundles[v].genome.contigs.size());
         std::vector<AccList> acc_u_ungapped(bundles[u].genome.contigs.size());
         std::vector<AccList> acc_v_ungapped(bundles[v].genome.contigs.size());
+        std::vector<AccList> acc_u_knot(bundles[u].genome.contigs.size());
+        std::vector<AccList> acc_v_knot(bundles[v].genome.contigs.size());
 
         auto add_unshadowed_non_ngap = [](
             AccList& acc, uint32_t s, uint32_t e, int32_t w, uint32_t octg, uint8_t rm,
@@ -1297,7 +1322,7 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
             if (e > cur + 24u) acc.add({cur, e, w, octg, rm});
         };
 
-        std::vector<std::pair<uint32_t, uint32_t>> holes_u, holes_v;
+        std::vector<std::pair<uint32_t, uint32_t>> holes_u, holes_v, kholes_u, kholes_v;
 
         for (auto& sc : super_chains) {
             int32_t w = sc.distinct_loci * 8 + sc.raw_hits;
@@ -1308,8 +1333,12 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
 
             const auto& chk_u = cand_v_is_short ? acc_u_ungapped[sc.ctg_u] : acc_u_full[sc.ctg_u];
             const auto& chk_v = cand_u_is_short ? acc_v_ungapped[sc.ctg_v] : acc_v_full[sc.ctg_v];
-            if (chk_u.is_shadowed(sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus)) continue;
-            if (chk_v.is_shadowed(sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus)) continue;
+            // 1. Strict full-span check against ALL off-chromosome paralogs (`other_ctg != octg`)
+            if (chk_u.is_shadowed(sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus, true)) continue;
+            if (chk_v.is_shadowed(sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus, true)) continue;
+            // 2. Knot-supported check against same-chromosome chains (`other_ctg == octg`, same strand)
+            if (acc_u_knot[sc.ctg_u].is_shadowed(sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus, false)) continue;
+            if (acc_v_knot[sc.ctg_v].is_shadowed(sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus, false)) continue;
 
             acc_u_full[sc.ctg_u].add({sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus});
             acc_v_full[sc.ctg_v].add({sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus});
@@ -1359,8 +1388,48 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                 }
             }
 
-            // Leave intra-scaffold `NNNN` assembly gaps (and their projected partner holes) unshadowed in `AccList`
-            // so short unplaced gap-filling contigs carrying missing exons are NEVER deleted!
+            // Leave >12 kb unanchored inter-knot bridge gaps open in `acc_*_knot` so same-chromosome shuffled scaffolds
+            // (e.g. `melGal5` / `cotJap2` sub-scaffold rearrangements) are NEVER shadowed out by bridging envelopes!
+            kholes_u.clear();
+            kholes_v.clear();
+            for (size_t km = 0; km + 1 < fwd.knots.size(); ++km) {
+                uint32_t u0 = fwd.knots[km].first, u1 = fwd.knots[km + 1].first;
+                if (u1 > u0 + 12000u) kholes_u.push_back({u0 + 2500u, u1 - 2500u});
+            }
+            for (size_t km = 0; km + 1 < rev.knots.size(); ++km) {
+                uint32_t v0 = rev.knots[km].first, v1 = rev.knots[km + 1].first;
+                if (v1 > v0 + 12000u) kholes_v.push_back({v0 + 2500u, v1 - 2500u});
+            }
+            add_unshadowed_non_ngap(acc_u_knot[sc.ctg_u], sc.su, sc.eu, w, sc.ctg_v, sc.rel_minus, kholes_u);
+            add_unshadowed_non_ngap(acc_v_knot[sc.ctg_v], sc.sv, sc.ev, w, sc.ctg_u, sc.rel_minus, kholes_v);
+
+            // Leave intra-scaffold `NNNN` assembly gaps (and their enclosing knot-bracket partner holes) unshadowed in `AccList`
+            // so short unplaced gap-filling contigs carrying missing `2-45 kb` genes inside `100-bp` AGP gaps are NEVER deleted!
+            auto knot_bracket_partner = [](const DirectedSyntenyChain& ch, uint32_t gs, uint32_t ge, uint32_t dst_len) {
+                uint32_t p1 = ch.map_point(gs), p2 = ch.map_point(ge);
+                uint32_t lo = std::min(p1, p2), hi = std::max(p1, p2);
+                if (!ch.knots.empty()) {
+                    auto it = std::upper_bound(
+                        ch.knots.begin(), ch.knots.end(), gs,
+                        [](uint32_t val, const std::pair<uint32_t, uint32_t>& kv) { return val < kv.first; }
+                    );
+                    if (it != ch.knots.begin()) {
+                        uint32_t py = (it - 1)->second;
+                        if (py < lo && lo - py <= 45000u) lo = py;
+                        if (py > hi && py - hi <= 45000u) hi = py;
+                    }
+                    auto it2 = std::lower_bound(
+                        ch.knots.begin(), ch.knots.end(), ge,
+                        [](const std::pair<uint32_t, uint32_t>& kv, uint32_t val) { return kv.first < val; }
+                    );
+                    if (it2 != ch.knots.end()) {
+                        uint32_t ny = it2->second;
+                        if (ny < lo && lo - ny <= 45000u) lo = ny;
+                        if (ny > hi && ny - hi <= 45000u) hi = ny;
+                    }
+                }
+                return std::make_pair((lo > 650u) ? (lo - 650u) : 0u, std::min(dst_len, hi + 650u));
+            };
             holes_u.clear();
             holes_v.clear();
             const auto& ng_u = sp_ngaps[u][sc.ctg_u];
@@ -1372,9 +1441,7 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                     uint32_t ge = std::min(sc.eu, it->second);
                     if (ge > gs + 75u) {
                         holes_u.push_back({gs, ge});
-                        uint32_t pv1 = fwd.map_point(gs), pv2 = fwd.map_point(ge);
-                        uint32_t vlo = std::min(pv1, pv2), vhi = std::max(pv1, pv2);
-                        holes_v.push_back({(vlo > 650u) ? (vlo - 650u) : 0u, std::min(len_v, vhi + 650u)});
+                        holes_v.push_back(knot_bracket_partner(fwd, gs, ge, len_v));
                     }
                 }
             }
@@ -1387,9 +1454,7 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
                     uint32_t ge = std::min(sc.ev, it->second);
                     if (ge > gs + 75u) {
                         holes_v.push_back({gs, ge});
-                        uint32_t pu1 = rev.map_point(gs), pu2 = rev.map_point(ge);
-                        uint32_t ulo = std::min(pu1, pu2), uhi = std::max(pu1, pu2);
-                        holes_u.push_back({(ulo > 650u) ? (ulo - 650u) : 0u, std::min(len_u, uhi + 650u)});
+                        holes_u.push_back(knot_bracket_partner(rev, gs, ge, len_u));
                     }
                 }
             }
@@ -2419,9 +2484,15 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
             }
             segs_io.clear();
             for (auto& [msp, vec] : by_msp) {
-                std::sort(vec.begin(), vec.end(), [](const AlignSegment& x, const AlignSegment& y) {
-                    bool rx = (x.source_mode == 3), ry = (y.source_mode == 3);
-                    if (rx != ry) return !rx; // Direct & slot-rescued alignments ALWAYS supersede stepping-stone relays!
+                auto seg_tier = [](uint8_t m) -> int {
+                    if (m <= 1) return 0;
+                    if (m == 2) return 1;
+                    if (m == 4) return 2;
+                    return 3;
+                };
+                std::sort(vec.begin(), vec.end(), [&](const AlignSegment& x, const AlignSegment& y) {
+                    int tx = seg_tier(x.source_mode), ty = seg_tier(y.source_mode);
+                    if (tx != ty) return tx < ty;
                     if (x.score != y.score) return x.score > y.score;
                     return (x.end_a - x.start_a) > (y.end_a - y.start_a);
                 });
@@ -2449,34 +2520,39 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
                             if (mb1 > mb0) m_ov_bp += (mb1 - mb0);
 
                             // Filter low-scoring off-diagonal transposon jumps relative to strong syntenic anchors
+                            // (`source_mode == 2` was already rescued inside a bracketed colinear slot `[sL, sR]`, so check monotonicity only!)
                             if (k.score >= 12000 && s.score < 9500 && k.strand == s.strand) {
                                 if (s.strand == '+') {
                                     if ((s.start_a >= k.end_a && s.end_b + 120u < k.start_b) ||
                                         (s.end_a <= k.start_a && s.start_b > k.end_b + 120u)) {
                                         non_colinear_repeat = true; break;
                                     }
-                                    if (s.start_a >= k.end_a) {
-                                        int64_t da = static_cast<int64_t>(s.start_a) - k.end_a;
-                                        int64_t db = static_cast<int64_t>(s.start_b) - k.end_b;
-                                        if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
-                                    } else if (s.end_a <= k.start_a) {
-                                        int64_t da = static_cast<int64_t>(k.start_a) - s.end_a;
-                                        int64_t db = static_cast<int64_t>(k.start_b) - s.end_b;
-                                        if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
+                                    if (s.source_mode != 2) {
+                                        if (s.start_a >= k.end_a) {
+                                            int64_t da = static_cast<int64_t>(s.start_a) - k.end_a;
+                                            int64_t db = static_cast<int64_t>(s.start_b) - k.end_b;
+                                            if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
+                                        } else if (s.end_a <= k.start_a) {
+                                            int64_t da = static_cast<int64_t>(k.start_a) - s.end_a;
+                                            int64_t db = static_cast<int64_t>(k.start_b) - s.end_b;
+                                            if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
+                                        }
                                     }
                                 } else {
                                     if ((s.start_a >= k.end_a && s.start_b > k.end_b + 120u) ||
                                         (s.end_a <= k.start_a && s.end_b + 120u < k.start_b)) {
                                         non_colinear_repeat = true; break;
                                     }
-                                    if (s.start_a >= k.end_a) {
-                                        int64_t da = static_cast<int64_t>(s.start_a) - k.end_a;
-                                        int64_t db = static_cast<int64_t>(k.start_b) - s.end_b;
-                                        if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
-                                    } else if (s.end_a <= k.start_a) {
-                                        int64_t da = static_cast<int64_t>(k.start_a) - s.end_a;
-                                        int64_t db = static_cast<int64_t>(s.start_b) - k.end_b;
-                                        if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
+                                    if (s.source_mode != 2) {
+                                        if (s.start_a >= k.end_a) {
+                                            int64_t da = static_cast<int64_t>(s.start_a) - k.end_a;
+                                            int64_t db = static_cast<int64_t>(k.start_b) - s.end_b;
+                                            if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
+                                        } else if (s.end_a <= k.start_a) {
+                                            int64_t da = static_cast<int64_t>(k.start_a) - s.end_a;
+                                            int64_t db = static_cast<int64_t>(s.start_b) - k.end_b;
+                                            if (std::abs(da - db) > 7500) { non_colinear_repeat = true; break; }
+                                        }
                                     }
                                 }
                             }
@@ -2534,12 +2610,12 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
                     return a->start_a < b->start_a;
                 });
 
-                // 1. Leading flank slot (up to 6.5 kb)
+                // 1. Leading flank slot (up to 14 kb / 18 kb for long Intron 1)
                 const auto* f0 = same_segs.front();
-                if (f0->start_a > hub.start + 32u && f0->start_a - hub.start <= 6500u) {
+                if (f0->start_a > hub.start + 22u && f0->start_a - hub.start <= 14000u) {
                     uint32_t ms = (mem.strand == '+') ? mem.start : f0->end_b;
                     uint32_t me = (mem.strand == '+') ? f0->start_b : mem.end;
-                    if (me > ms + 32u && me - ms <= 9000u) {
+                    if (me > ms + 22u && me - ms <= 18000u) {
                         rescue_syntenic_intron_slot(
                             genomes[hub.sp], hub.ctg, hub.start, f0->start_a,
                             genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs
@@ -2551,11 +2627,11 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
                 for (size_t si = 0; si + 1 < same_segs.size(); ++si) {
                     const auto* sL = same_segs[si];
                     const auto* sR = same_segs[si + 1];
-                    if (sR->start_a <= sL->end_a + 28u) continue;
+                    if (sR->start_a <= sL->end_a + 22u) continue;
                     uint32_t hs = sL->end_a, he = sR->start_a;
                     uint32_t ms = (mem.strand == '+') ? sL->end_b : sR->end_b;
                     uint32_t me = (mem.strand == '+') ? sR->start_b : sL->start_b;
-                    if (me > ms + 28u && he - hs <= 28000u && me - ms <= 34000u) {
+                    if (me > ms + 22u && he - hs <= 28000u && me - ms <= 34000u) {
                         rescue_syntenic_intron_slot(
                             genomes[hub.sp], hub.ctg, hs, he,
                             genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs
@@ -2563,12 +2639,12 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
                     }
                 }
 
-                // 3. Trailing flank slot (up to 6.5 kb)
+                // 3. Trailing flank slot (up to 14 kb / 18 kb)
                 const auto* fb = same_segs.back();
-                if (hub.end > fb->end_a + 32u && hub.end - fb->end_a <= 6500u) {
+                if (hub.end > fb->end_a + 22u && hub.end - fb->end_a <= 14000u) {
                     uint32_t ms = (mem.strand == '+') ? fb->end_b : mem.start;
                     uint32_t me = (mem.strand == '+') ? mem.end : fb->start_b;
-                    if (me > ms + 32u && me - ms <= 9000u) {
+                    if (me > ms + 22u && me - ms <= 18000u) {
                         rescue_syntenic_intron_slot(
                             genomes[hub.sp], hub.ctg, fb->end_a, hub.end,
                             genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs
@@ -2704,7 +2780,8 @@ inline size_t rescue_unplaced_short_contigs_pass15(
     const std::vector<Genome>& genomes,
     const DivergenceModel& div_mat,
     std::vector<MultiSyntenyBlock>& pass1_blocks,
-    std::vector<BlockAlignedEdges>& pass1_edges
+    std::vector<BlockAlignedEdges>& pass1_edges,
+    uint32_t& io_next_blk_id
 ) {
     const size_t N = genomes.size();
     if (N < 2 || pass1_blocks.empty() || genomes[0].contigs.empty()) return 0;
@@ -3155,6 +3232,7 @@ inline size_t rescue_unplaced_short_contigs_pass15(
                     static_cast<uint64_t>(spn) * 50ull) {
                     continue;
                 }
+                sg.source_mode = 4; // Strict monotone Tier-2 tag: fills uncovered holes ONLY, never displaces Pass-1/2B!
                 sum_sc += sg.score;
                 kept.push_back(std::move(sg));
             }
@@ -3165,8 +3243,13 @@ inline size_t rescue_unplaced_short_contigs_pass15(
         }
     }
 
-    // Splice rescued segments directly into overlapping Pass-1 blocks & re-enforce strict 1-to-1 per block!
+    // Splice rescued segments directly into overlapping Pass-1 blocks AND materialize new blocks for subtelomeric gaps!
     std::vector<uint8_t> blk_touched(pass1_blocks.size(), 0u);
+    struct OrphanSeg {
+        uint32_t us, ue;
+        AlignSegment seg;
+    };
+    std::vector<std::vector<OrphanSeg>> orphan_by_hc(n_hub_ctgs);
     size_t n_rescued_ctgs = 0;
     for (size_t idx = 0; idx < cands.size(); ++idx) {
         auto& rsegs = rescued_per_cand[idx];
@@ -3175,19 +3258,79 @@ inline size_t rescue_unplaced_short_contigs_pass15(
         int hc = rsegs[0].ctg_a;
         const auto& vblks = hub_ctg_blks[static_cast<size_t>(hc)];
         for (const auto& sg : rsegs) {
+            uint32_t cur_u = sg.start_a;
             auto it = std::upper_bound(
                 vblks.begin(), vblks.end(), sg.start_a,
                 [](uint32_t val, const HubBlkRef& r) { return val < r.clip_s; }
             );
             if (it != vblks.begin()) --it;
             for (; it != vblks.end() && it->clip_s < sg.end_a; ++it) {
+                if (it->clip_e <= sg.start_a) continue;
+                if (it->clip_s > cur_u + 18u) {
+                    orphan_by_hc[static_cast<size_t>(hc)].push_back(OrphanSeg{cur_u, it->clip_s, sg});
+                }
                 uint32_t os = std::max(sg.start_a, it->clip_s);
                 uint32_t oe = std::min(sg.end_a, it->clip_e);
                 if (oe > os + 16u) {
                     pass1_edges[it->blk_idx].hub_to_member_segs.push_back(sg);
                     blk_touched[it->blk_idx] = 1u;
                 }
+                if (it->clip_e > cur_u) cur_u = it->clip_e;
             }
+            if (sg.end_a > cur_u + 18u) {
+                orphan_by_hc[static_cast<size_t>(hc)].push_back(OrphanSeg{cur_u, sg.end_a, sg});
+            }
+        }
+    }
+
+    for (size_t hc = 0; hc < n_hub_ctgs; ++hc) {
+        auto& orphs = orphan_by_hc[hc];
+        if (orphs.empty()) continue;
+        std::sort(orphs.begin(), orphs.end(), [](const OrphanSeg& a, const OrphanSeg& b) {
+            if (a.us != b.us) return a.us < b.us;
+            return a.ue < b.ue;
+        });
+        size_t i = 0;
+        while (i < orphs.size()) {
+            uint32_t cl_s = orphs[i].us;
+            uint32_t cl_e = orphs[i].ue;
+            size_t j = i + 1;
+            while (j < orphs.size() && orphs[j].us <= cl_e + 1200u &&
+                   std::max(cl_e, orphs[j].ue) - cl_s <= 28000u) {
+                cl_e = std::max(cl_e, orphs[j].ue);
+                ++j;
+            }
+            const auto& vblks = hub_ctg_blks[hc];
+            auto it = std::upper_bound(
+                vblks.begin(), vblks.end(), cl_s,
+                [](uint32_t val, const HubBlkRef& r) { return val < r.clip_s; }
+            );
+            if (it != vblks.begin()) {
+                auto pv = it - 1;
+                if (pv->clip_e > cl_s) cl_s = pv->clip_e;
+            }
+            if (it != vblks.end() && it->clip_s < cl_e) cl_e = it->clip_s;
+            if (cl_e > cl_s + 18u) {
+                MultiSyntenyBlock nb;
+                nb.block_id = io_next_blk_id++;
+                nb.hub_sp = 0;
+                nb.hub_idx = 0;
+                nb.hub_clip_start = cl_s;
+                nb.hub_clip_end = cl_e;
+                nb.intervals.push_back(SpeciesInterval{0, static_cast<int>(hc), cl_s, cl_e, '+'});
+                BlockAlignedEdges ne;
+                for (size_t m = i; m < j; ++m) {
+                    uint32_t os = std::max(orphs[m].seg.start_a, cl_s);
+                    uint32_t oe = std::min(orphs[m].seg.end_a, cl_e);
+                    if (oe > os + 16u) ne.hub_to_member_segs.push_back(orphs[m].seg);
+                }
+                if (!ne.hub_to_member_segs.empty()) {
+                    pass1_blocks.push_back(std::move(nb));
+                    pass1_edges.push_back(std::move(ne));
+                    blk_touched.push_back(1u);
+                }
+            }
+            i = j;
         }
     }
 
@@ -3213,9 +3356,15 @@ inline size_t rescue_unplaced_short_contigs_pass15(
             }
             segs_io.clear();
             for (auto& [msp, vec] : by_msp) {
-                std::sort(vec.begin(), vec.end(), [](const AlignSegment& x, const AlignSegment& y) {
-                    bool rx = (x.source_mode == 3), ry = (y.source_mode == 3);
-                    if (rx != ry) return !rx;
+                auto seg_tier = [](uint8_t m) -> int {
+                    if (m <= 1) return 0;
+                    if (m == 2) return 1;
+                    if (m == 4) return 2;
+                    return 3;
+                };
+                std::sort(vec.begin(), vec.end(), [&](const AlignSegment& x, const AlignSegment& y) {
+                    int tx = seg_tier(x.source_mode), ty = seg_tier(y.source_mode);
+                    if (tx != ty) return tx < ty;
                     if (x.score != y.score) return x.score > y.score;
                     return (x.end_a - x.start_a) > (y.end_a - y.start_a);
                 });
