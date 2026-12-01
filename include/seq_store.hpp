@@ -31,13 +31,111 @@ inline uint8_t twobit_to_ry(uint8_t b) {
     return b & 1;
 }
 
+// Compact 1-bit-per-base mask vector (`0.125 bytes/bp` vs `1 byte/bp`, saving ~19.6 GB across 11.2 Gb genomes!)
+struct BitMaskVec {
+    std::vector<uint64_t> words_;
+    size_t n_ = 0;
+
+    struct BitRef {
+        uint64_t* w;
+        uint64_t bit;
+        inline operator uint8_t() const noexcept { return (*w & bit) ? 1u : 0u; }
+        inline BitRef& operator=(uint8_t v) noexcept {
+            if (v) *w |= bit;
+            else   *w &= ~bit;
+            return *this;
+        }
+        inline BitRef& operator=(const BitRef& o) noexcept { return *this = static_cast<uint8_t>(o); }
+    };
+
+    inline size_t size() const noexcept { return n_; }
+    inline bool empty() const noexcept { return n_ == 0; }
+
+    inline void resize(size_t n, uint8_t val = 0) {
+        size_t old_n = n_;
+        n_ = n;
+        size_t nw = (n + 63u) >> 6;
+        uint64_t fill_w = val ? ~0ULL : 0ULL;
+        words_.resize(nw, fill_w);
+        if (val && n > old_n && (old_n & 63u) != 0u) {
+            words_[old_n >> 6] |= (~0ULL << (old_n & 63u));
+        }
+        if ((n & 63u) != 0u && !words_.empty()) {
+            words_.back() &= ((1ULL << (n & 63u)) - 1ULL);
+        }
+    }
+
+    inline void clear() noexcept { words_.clear(); n_ = 0; }
+    inline void free_memory() noexcept { std::vector<uint64_t>().swap(words_); n_ = 0; }
+    inline void clear_all() noexcept { std::fill(words_.begin(), words_.end(), 0ULL); }
+
+    inline uint8_t operator[](size_t i) const noexcept {
+        return static_cast<uint8_t>((words_[i >> 6] >> (i & 63u)) & 1ULL);
+    }
+    inline BitRef operator[](size_t i) noexcept {
+        return BitRef{&words_[i >> 6], 1ULL << (i & 63u)};
+    }
+
+    inline size_t count_ones() const noexcept {
+        size_t s = 0;
+        for (size_t w = 0; w < words_.size(); ++w) {
+            uint64_t v = words_[w];
+            if (w + 1 == words_.size() && (n_ & 63u) != 0u) {
+                v &= ((1ULL << (n_ & 63u)) - 1ULL);
+            }
+            s += static_cast<size_t>(__builtin_popcountll(v));
+        }
+        return s;
+    }
+
+    inline void from_bytes(const std::vector<uint8_t>& src) {
+        n_ = src.size();
+        size_t nw = (n_ + 63u) >> 6;
+        words_.assign(nw, 0ULL);
+        for (size_t i = 0; i < n_; ++i) {
+            if (src[i]) words_[i >> 6] |= (1ULL << (i & 63u));
+        }
+    }
+
+    inline void append_slice(const BitMaskVec& src, size_t s, size_t e) {
+        if (e <= s) return;
+        size_t old_n = n_;
+        resize(old_n + (e - s), 0);
+        for (size_t i = s; i < e; ++i) {
+            if (src[i]) words_[(old_n + i - s) >> 6] |= (1ULL << ((old_n + i - s) & 63u));
+        }
+    }
+
+    inline void append_fill(size_t count, uint8_t val) {
+        if (count == 0) return;
+        size_t old_n = n_;
+        resize(old_n + count, val);
+    }
+
+    inline void unpack_to(size_t offset, size_t len, std::vector<uint8_t>& dst, size_t tail_pad = 32u) const {
+        dst.resize(len + tail_pad);
+        size_t lim = (offset < n_) ? std::min(len, n_ - offset) : 0u;
+        size_t i = 0;
+        if ((offset & 63u) == 0u) {
+            size_t wi = offset >> 6;
+            while (i + 64u <= lim) {
+                uint64_t w = words_[wi++];
+                for (int b = 0; b < 64; ++b) dst[i + b] = static_cast<uint8_t>((w >> b) & 1ULL);
+                i += 64u;
+            }
+        }
+        for (; i < lim; ++i) dst[i] = (*this)[offset + i];
+        for (; i < len + tail_pad; ++i) dst[i] = 0u;
+    }
+};
+
 struct Contig {
     std::string name;
     std::string raw_seq;
     std::vector<uint8_t> seq2b;     // 0,1,2,3 or 4(N)
     std::vector<uint8_t> rc_seq2b;  // reverse complement 2-bit
-    std::vector<uint8_t> softmask;  // 1 if lowercase / high-copy repeat
-    std::vector<uint8_t> rc_mask;
+    BitMaskVec softmask;            // 1-bit if lowercase / high-copy repeat
+    BitMaskVec rc_mask;
     double gc_frac = 0.42;
 
     void build_encodings() {
@@ -96,11 +194,10 @@ struct Genome {
         #pragma omp parallel for schedule(dynamic, 1) if(large_wga)
         for (size_t c = 0; c < contigs.size(); ++c) {
             auto& ctg = contigs[c];
-            size_t lc_cnt = 0;
-            for (uint8_t m : ctg.softmask) lc_cnt += m;
+            size_t lc_cnt = ctg.softmask.count_ones();
             // If >75% of bases are lowercase, file uses all-lowercase FASTA convention rather than repeat soft-masking
             if (ctg.softmask.size() > 0 && lc_cnt * 4 > ctg.softmask.size() * 3) {
-                std::fill(ctg.softmask.begin(), ctg.softmask.end(), 0);
+                ctg.softmask.clear_all();
             }
             // Sub-chunk large chromosomes (>4 Mb) across threads when contig count is small (e.g. chr1 = 197 Mb)
             size_t n = ctg.seq2b.size();

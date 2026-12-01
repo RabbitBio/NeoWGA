@@ -287,19 +287,19 @@ static int cmd_run(int argc, char** argv) {
 
         if (is_already_2b) {
             auto tl0 = std::chrono::steady_clock::now();
-            bundles[i] = avian::load_avian2b(e.path, static_cast<int>(i));
+            bundles[i] = avian::load_avian2b_deferred_seq(e.path, static_cast<int>(i));
             bundles[i].genome.name = e.name;
             auto tl1 = std::chrono::steady_clock::now();
             load_2b_sec += std::chrono::duration<double>(tl1 - tl0).count();
         } else if (!cache_2b.empty() && fs::exists(cache_2b) && fs::file_size(cache_2b) > 1024) {
             auto tl0 = std::chrono::steady_clock::now();
-            bundles[i] = avian::load_avian2b(cache_2b, static_cast<int>(i));
+            bundles[i] = avian::load_avian2b_deferred_seq(cache_2b, static_cast<int>(i));
             auto tl1 = std::chrono::steady_clock::now();
             double dt = std::chrono::duration<double>(tl1 - tl0).count();
             load_2b_sec += dt;
             std::cout << "[Stage 0 Load .avian2b] " << e.name << " (" << (bundles[i].genome.total_bp / 1e6)
                       << " Mb, " << bundles[i].genome.contigs.size() << " ctgs, "
-                      << bundles[i].anchors.size() << " anchors) loaded in "
+                      << bundles[i].anchor_view().size() << " mmap-anchors) header+mmap in "
                       << std::fixed << std::setprecision(2) << dt << "s\n";
         } else {
             auto tp0 = std::chrono::steady_clock::now();
@@ -329,15 +329,17 @@ static int cmd_run(int argc, char** argv) {
     auto t_s1_0 = std::chrono::steady_clock::now();
     auto div_mat = avian::build_divergence_model(bundles, legacy_on2);
     size_t n_pillars = 0;
-    auto maps = avian::build_sparse_synteny_graph(bundles, div_mat, n_pillars);
+    double deferred_seq_sec = 0.0;
+    auto maps = avian::build_sparse_synteny_graph(bundles, div_mat, n_pillars, &deferred_seq_sec);
+    load_2b_sec += deferred_seq_sec;
     const size_t n_sparse_edges = maps.num_undirected_edges;
     const size_t n_medoids = div_mat.medoids.size();
 
-    // Move genomes into contiguous vector for Stage 1b, 2 & 3 (anchor vectors already freed in Stage 1a!)
+    // Move genomes into contiguous vector for Stage 1b, 2 & 3 (anchor mmaps/vectors already freed in Stage 1a!)
     std::vector<avian::Genome> genomes(N);
     for (size_t i = 0; i < N; ++i) {
         genomes[i] = std::move(bundles[i].genome);
-        std::vector<avian::PanAnchor>().swap(bundles[i].anchors);
+        bundles[i].release_anchors();
     }
 
     std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> exact_cov(N);
@@ -347,7 +349,7 @@ static int cmd_run(int argc, char** argv) {
     // Pass 1: Primary pan-avian reference hub (piv = 0..1)
     auto syn_blocks = avian::decompose_synteny_blocks_for_range(genomes, maps, div_mat, 0, 1, exact_cov, next_blk_id);
     auto t_s1_1 = std::chrono::steady_clock::now();
-    double synteny_sec = std::chrono::duration<double>(t_s1_1 - t_s1_0).count();
+    double synteny_sec = std::max(0.0, std::chrono::duration<double>(t_s1_1 - t_s1_0).count() - deferred_seq_sec);
 
     auto t_s2a_0 = std::chrono::steady_clock::now();
     size_t clades_formed = 0, consensus_refined = 0;
@@ -433,24 +435,16 @@ static int cmd_run(int argc, char** argv) {
               << ", clades=" << clades_formed << ", align_sec=" << block_align_sec
               << "s (gpu_up=" << gpu_up_sec << "s, gpu_kern=" << gpu_kern_sec << "s)" << std::endl;
 
-    // Stage 3: Parallel Base-Accurate O(K * L) Block MSA -> MAF + .avmsa
-    auto t_s3_0 = std::chrono::steady_clock::now();
-    std::vector<std::vector<avian::MafBlockRecord>> maf_batches(syn_blocks.size());
-    #pragma omp parallel for schedule(dynamic, 1)
-    for (size_t b = 0; b < syn_blocks.size(); ++b) {
-        avian::build_maf_blocks_for_synteny_unit(genomes, syn_blocks[b], block_edges[b], maf_batches[b], legacy_on2);
-        std::vector<avian::AlignSegment>().swap(block_edges[b].hub_to_member_segs);
-    }
-    auto t_s3_1 = std::chrono::steady_clock::now();
-    double msa_poa_sec = std::chrono::duration<double>(t_s3_1 - t_s3_0).count();
-
-    auto t_exp_0 = std::chrono::steady_clock::now();
+    // Stage 3: Streaming Chunked Parallel Base-Accurate O(K * L) Block MSA -> MAF + .avmsa
     std::string out_maf = out_prefix + ".maf";
     std::string out_avmsa = out_prefix + ".avmsa";
     std::string out_json = out_prefix + ".stats.json";
-    avian::MultiGenomeStats mst = avian::export_maf_and_avmsa_archive(out_maf, out_avmsa, genomes, maf_batches);
+    double msa_poa_sec = 0.0;
+    double export_sec = 0.0;
+    avian::MultiGenomeStats mst = avian::stream_build_and_export_maf_avmsa(
+        out_maf, out_avmsa, genomes, syn_blocks, block_edges, legacy_on2, msa_poa_sec, export_sec
+    );
     auto t_exp_1 = std::chrono::steady_clock::now();
-    double export_sec = std::chrono::duration<double>(t_exp_1 - t_exp_0).count();
 
     double core_cactus_equiv_sec = synteny_sec + consensus_sec + block_align_sec + msa_poa_sec;
     double total_from_2b_sec = load_2b_sec + core_cactus_equiv_sec + export_sec;
@@ -467,7 +461,7 @@ static int cmd_run(int argc, char** argv) {
     std::ofstream js(out_json);
     js << std::fixed << std::setprecision(4)
        << "{\n"
-       << "  \"software\": \"NeoWGA_v2.4\",\n"
+       << "  \"software\": \"NeoWGA_v2.5\",\n"
        << "  \"complexity_mode\": \"" << (legacy_on2 ? "Legacy_O(N^2)" : "Strict_O(N)") << "\",\n"
        << "  \"backend\": \"" << (use_gpu ? "CUDA_MultiGPU" : "CPU_AVX512") << "\",\n"
        << "  \"threads\": " << threads << ",\n"

@@ -1,5 +1,5 @@
 {
-  "software": "NeoWGA_v2.4_SOTA",
+  "software": "NeoWGA_v2.5_SOTA",
   "dataset": "p3_10birds_11_19gb_independent_biological_validation",
   "cold_prep_72c": {
     "parallel_wall_sec": 74.17,
@@ -103,9 +103,9 @@
   ],
   "runs": {
     "NeoWGA_3x_A6000": {
-      "maf_sha256": "89ef069d8a63dcf1d22f084c4ec2913522ae097c8756648048fd124ca433c3e4",
+      "maf_sha256": "9197c25ad2116161d8c2d9833a07dd38e843cd337dd107d6924780ab9010b2c3",
       "wga_stats": {
-        "software": "NeoWGA_v2.4",
+        "software": "NeoWGA_v2.5",
         "complexity_mode": "Strict_O(N)",
         "backend": "CUDA_MultiGPU",
         "threads": 72,
@@ -113,32 +113,32 @@
         "clade_medoids": 7,
         "sparse_synteny_edges": 29,
         "all_pairs_edges_would_be": 45,
-        "peak_rss_mb": 103852.3359,
+        "peak_rss_mb": 64490.0586,
         "total_input_bp": 11194017386,
-        "synteny_blocks": 175679,
+        "synteny_blocks": 175204,
         "clades_boosted": 2,
         "timings_sec": {
           "prep_cold_fasta_sec": 0.0,
-          "load_avian2b_sec": 26.5805,
-          "stage1_synteny_graph_sec": 24.4112,
+          "load_avian2b_sec": 8.9427,
+          "stage1_synteny_graph_sec": 26.416,
           "stage2a_clade_consensus_sec": 0.0,
-          "stage2b_block_align_sec": 533.2796,
-          "gpu_upload_sec": 11.9396,
-          "gpu_kernel_sec": 223.7647,
-          "stage3_block_msa_nw_sec": 213.5155,
-          "export_maf_avmsa_sec": 83.7586,
-          "core_wga_msa_sec": 771.2063,
-          "warm_end_to_end_sec": 881.5454,
-          "total_wall_sec": 881.8222
+          "stage2b_block_align_sec": 542.193,
+          "gpu_upload_sec": 11.9868,
+          "gpu_kernel_sec": 224.2608,
+          "stage3_block_msa_nw_sec": 236.0977,
+          "export_maf_avmsa_sec": 33.7191,
+          "core_wga_msa_sec": 804.7068,
+          "warm_end_to_end_sec": 847.3687,
+          "total_wall_sec": 848.2135
         },
         "msa_summary": {
-          "maf_blocks": 15821337,
-          "total_alignment_columns": 1543981765,
-          "conserved_columns": 946381520,
-          "ultraconserved_elements_count": 96767,
-          "ultraconserved_elements_bp": 42763640,
-          "maf_size_mb": 17533.8274,
-          "avmsa_index_mb": 3917.6332
+          "maf_blocks": 16665482,
+          "total_alignment_columns": 1541952390,
+          "conserved_columns": 946927484,
+          "ultraconserved_elements_count": 118471,
+          "ultraconserved_elements_bp": 49273366,
+          "maf_size_mb": 17820.498,
+          "avmsa_index_mb": 4138.3643
         },
         "per_species_coverage": [
           {
@@ -146,103 +146,103 @@
             "total_bp": 1065365425,
             "contigs": 464,
             "is_draft": false,
-            "aligned_bp": 1038211675,
-            "aligned_mb": 1038.2117,
-            "aligned_pct": 97.4512
+            "aligned_bp": 1038328719,
+            "aligned_mb": 1038.3287,
+            "aligned_pct": 97.4622
           },
           {
             "name": "melGal5",
             "total_bp": 1128339136,
             "contigs": 231286,
             "is_draft": true,
-            "aligned_bp": 930789196,
-            "aligned_mb": 930.7892,
-            "aligned_pct": 82.492
+            "aligned_bp": 929798533,
+            "aligned_mb": 929.7985,
+            "aligned_pct": 82.4042
           },
           {
             "name": "cotJap2",
             "total_bp": 927656957,
             "contigs": 2012,
             "is_draft": false,
-            "aligned_bp": 871474835,
-            "aligned_mb": 871.4748,
-            "aligned_pct": 93.9437
+            "aligned_bp": 870659750,
+            "aligned_mb": 870.6598,
+            "aligned_pct": 93.8558
           },
           {
             "name": "aquChr2",
             "total_bp": 1192725744,
             "contigs": 1141,
             "is_draft": false,
-            "aligned_bp": 1036559754,
-            "aligned_mb": 1036.5598,
-            "aligned_pct": 86.9068
+            "aligned_bp": 1035298341,
+            "aligned_mb": 1035.2983,
+            "aligned_pct": 86.801
           },
           {
             "name": "falChe1",
             "total_bp": 1174811715,
             "contigs": 5863,
             "is_draft": true,
-            "aligned_bp": 985220096,
-            "aligned_mb": 985.2201,
-            "aligned_pct": 83.862
+            "aligned_bp": 983250254,
+            "aligned_mb": 983.2503,
+            "aligned_pct": 83.6943
           },
           {
             "name": "falPer1",
             "total_bp": 1171973431,
             "contigs": 7021,
             "is_draft": true,
-            "aligned_bp": 985616041,
-            "aligned_mb": 985.616,
-            "aligned_pct": 84.0988
+            "aligned_bp": 983504742,
+            "aligned_mb": 983.5047,
+            "aligned_pct": 83.9187
           },
           {
             "name": "ficAlb2",
             "total_bp": 1118343587,
             "contigs": 21428,
             "is_draft": true,
-            "aligned_bp": 897860694,
-            "aligned_mb": 897.8607,
-            "aligned_pct": 80.2849
+            "aligned_bp": 896609542,
+            "aligned_mb": 896.6095,
+            "aligned_pct": 80.173
           },
           {
             "name": "taeGut2",
             "total_bp": 1232135591,
             "contigs": 37096,
             "is_draft": true,
-            "aligned_bp": 881446407,
-            "aligned_mb": 881.4464,
-            "aligned_pct": 71.5381
+            "aligned_bp": 880134335,
+            "aligned_mb": 880.1343,
+            "aligned_pct": 71.4316
           },
           {
             "name": "geoFor1",
             "total_bp": 1065292181,
             "contigs": 27239,
             "is_draft": true,
-            "aligned_bp": 866650518,
-            "aligned_mb": 866.6505,
-            "aligned_pct": 81.3533
+            "aligned_bp": 864917880,
+            "aligned_mb": 864.9179,
+            "aligned_pct": 81.1907
           },
           {
             "name": "melUnd1",
             "total_bp": 1117373619,
             "contigs": 25212,
             "is_draft": true,
-            "aligned_bp": 887189425,
-            "aligned_mb": 887.1894,
-            "aligned_pct": 79.3995
+            "aligned_bp": 885822153,
+            "aligned_mb": 885.8222,
+            "aligned_pct": 79.2772
           }
         ],
         "reference_k_way_depth_mb": {
           "ge_1_species_mb": 1065.3654,
-          "ge_2_species_mb": 1038.2117,
-          "ge_3_species_mb": 1026.4256,
-          "ge_4_species_mb": 1008.6937,
-          "ge_5_species_mb": 987.8178,
-          "ge_6_species_mb": 961.8337,
-          "ge_7_species_mb": 926.6365,
-          "ge_8_species_mb": 871.3121,
-          "ge_9_species_mb": 789.1959,
-          "ge_10_species_mb": 618.8832
+          "ge_2_species_mb": 1038.3287,
+          "ge_3_species_mb": 1026.6442,
+          "ge_4_species_mb": 1008.9845,
+          "ge_5_species_mb": 988.1648,
+          "ge_6_species_mb": 962.1028,
+          "ge_7_species_mb": 926.62,
+          "ge_8_species_mb": 870.8168,
+          "ge_9_species_mb": 787.4718,
+          "ge_10_species_mb": 614.0373
         },
         "clade_medoid_names": [
           "galGal6",
@@ -375,8 +375,8 @@
             0.0
           ]
         ],
-        "outer_wall_sec": 899.4913,
-        "maf_sha256": "89ef069d8a63dcf1d22f084c4ec2913522ae097c8756648048fd124ca433c3e4"
+        "outer_wall_sec": 850.802,
+        "maf_sha256": "9197c25ad2116161d8c2d9833a07dd38e843cd337dd107d6924780ab9010b2c3"
       },
       "independent_biological_truth_vs_cactus": {
         "Progressive_Cactus_v4_0_0_17h": {
@@ -521,142 +521,142 @@
               "strict_1to1_genes_total": 10801,
               "strict_1to1_genes_recovered": 10089,
               "strict_1to1_gene_recall_pct": 93.408,
-              "strict_1to1_cds_recall_pct": 87.0813,
-              "high_gc_microchrom_cds_recall_pct": 82.8574,
-              "cds_ortholog_precision_pct": 99.6953,
-              "paralog_gene_fdr_pct": 0.3047,
-              "in_frame_codon_phase_accuracy_pct": 99.7101,
-              "vertebrate_77way_cne_syntenic_recall_pct": 91.6261,
-              "ultraconserved_ucne700_syntenic_recall_pct": 93.1476
+              "strict_1to1_cds_recall_pct": 87.0566,
+              "high_gc_microchrom_cds_recall_pct": 82.8237,
+              "cds_ortholog_precision_pct": 99.7006,
+              "paralog_gene_fdr_pct": 0.2994,
+              "in_frame_codon_phase_accuracy_pct": 99.721,
+              "vertebrate_77way_cne_syntenic_recall_pct": 91.6178,
+              "ultraconserved_ucne700_syntenic_recall_pct": 93.1338
             },
             {
               "target_species": "cotJap2",
               "strict_1to1_genes_total": 12069,
-              "strict_1to1_genes_recovered": 11869,
-              "strict_1to1_gene_recall_pct": 98.3429,
-              "strict_1to1_cds_recall_pct": 95.9211,
-              "high_gc_microchrom_cds_recall_pct": 90.6643,
-              "cds_ortholog_precision_pct": 99.876,
-              "paralog_gene_fdr_pct": 0.124,
-              "in_frame_codon_phase_accuracy_pct": 99.6099,
-              "vertebrate_77way_cne_syntenic_recall_pct": 95.7205,
-              "ultraconserved_ucne700_syntenic_recall_pct": 98.4878
+              "strict_1to1_genes_recovered": 11867,
+              "strict_1to1_gene_recall_pct": 98.3263,
+              "strict_1to1_cds_recall_pct": 95.9765,
+              "high_gc_microchrom_cds_recall_pct": 90.7477,
+              "cds_ortholog_precision_pct": 99.8765,
+              "paralog_gene_fdr_pct": 0.1235,
+              "in_frame_codon_phase_accuracy_pct": 99.6421,
+              "vertebrate_77way_cne_syntenic_recall_pct": 95.7121,
+              "ultraconserved_ucne700_syntenic_recall_pct": 98.4841
             },
             {
               "target_species": "aquChr2",
               "strict_1to1_genes_total": 12057,
-              "strict_1to1_genes_recovered": 11701,
-              "strict_1to1_gene_recall_pct": 97.0474,
-              "strict_1to1_cds_recall_pct": 92.1481,
-              "high_gc_microchrom_cds_recall_pct": 85.7599,
-              "cds_ortholog_precision_pct": 99.7925,
-              "paralog_gene_fdr_pct": 0.2075,
-              "in_frame_codon_phase_accuracy_pct": 99.5223,
-              "vertebrate_77way_cne_syntenic_recall_pct": 95.1248,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.8405
+              "strict_1to1_genes_recovered": 11704,
+              "strict_1to1_gene_recall_pct": 97.0722,
+              "strict_1to1_cds_recall_pct": 92.241,
+              "high_gc_microchrom_cds_recall_pct": 85.8964,
+              "cds_ortholog_precision_pct": 99.7922,
+              "paralog_gene_fdr_pct": 0.2078,
+              "in_frame_codon_phase_accuracy_pct": 99.5747,
+              "vertebrate_77way_cne_syntenic_recall_pct": 95.1259,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.8313
             },
             {
               "target_species": "falChe1",
               "strict_1to1_genes_total": 11580,
-              "strict_1to1_genes_recovered": 11095,
-              "strict_1to1_gene_recall_pct": 95.8117,
-              "strict_1to1_cds_recall_pct": 88.8468,
-              "high_gc_microchrom_cds_recall_pct": 80.9479,
-              "cds_ortholog_precision_pct": 99.7221,
-              "paralog_gene_fdr_pct": 0.2779,
-              "in_frame_codon_phase_accuracy_pct": 99.5308,
-              "vertebrate_77way_cne_syntenic_recall_pct": 93.873,
-              "ultraconserved_ucne700_syntenic_recall_pct": 96.642
+              "strict_1to1_genes_recovered": 11096,
+              "strict_1to1_gene_recall_pct": 95.8204,
+              "strict_1to1_cds_recall_pct": 88.9355,
+              "high_gc_microchrom_cds_recall_pct": 81.1253,
+              "cds_ortholog_precision_pct": 99.726,
+              "paralog_gene_fdr_pct": 0.274,
+              "in_frame_codon_phase_accuracy_pct": 99.5964,
+              "vertebrate_77way_cne_syntenic_recall_pct": 93.8755,
+              "ultraconserved_ucne700_syntenic_recall_pct": 96.6345
             },
             {
               "target_species": "falPer1",
               "strict_1to1_genes_total": 11693,
-              "strict_1to1_genes_recovered": 11238,
-              "strict_1to1_gene_recall_pct": 96.1088,
-              "strict_1to1_cds_recall_pct": 89.5772,
-              "high_gc_microchrom_cds_recall_pct": 81.7974,
-              "cds_ortholog_precision_pct": 99.7362,
-              "paralog_gene_fdr_pct": 0.2638,
-              "in_frame_codon_phase_accuracy_pct": 99.5334,
-              "vertebrate_77way_cne_syntenic_recall_pct": 94.0598,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.4716
+              "strict_1to1_genes_recovered": 11243,
+              "strict_1to1_gene_recall_pct": 96.1515,
+              "strict_1to1_cds_recall_pct": 89.6563,
+              "high_gc_microchrom_cds_recall_pct": 81.9255,
+              "cds_ortholog_precision_pct": 99.734,
+              "paralog_gene_fdr_pct": 0.266,
+              "in_frame_codon_phase_accuracy_pct": 99.5888,
+              "vertebrate_77way_cne_syntenic_recall_pct": 94.0521,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.4702
             },
             {
               "target_species": "ficAlb2",
               "strict_1to1_genes_total": 11668,
-              "strict_1to1_genes_recovered": 11185,
-              "strict_1to1_gene_recall_pct": 95.8605,
-              "strict_1to1_cds_recall_pct": 89.4167,
-              "high_gc_microchrom_cds_recall_pct": 79.2312,
-              "cds_ortholog_precision_pct": 99.8032,
-              "paralog_gene_fdr_pct": 0.1968,
-              "in_frame_codon_phase_accuracy_pct": 99.4751,
-              "vertebrate_77way_cne_syntenic_recall_pct": 94.1046,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.4414
+              "strict_1to1_genes_recovered": 11184,
+              "strict_1to1_gene_recall_pct": 95.8519,
+              "strict_1to1_cds_recall_pct": 89.5483,
+              "high_gc_microchrom_cds_recall_pct": 79.4109,
+              "cds_ortholog_precision_pct": 99.8089,
+              "paralog_gene_fdr_pct": 0.1911,
+              "in_frame_codon_phase_accuracy_pct": 99.5409,
+              "vertebrate_77way_cne_syntenic_recall_pct": 94.1327,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.4617
             },
             {
               "target_species": "taeGut2",
               "strict_1to1_genes_total": 10761,
-              "strict_1to1_genes_recovered": 10113,
-              "strict_1to1_gene_recall_pct": 93.9783,
-              "strict_1to1_cds_recall_pct": 86.4777,
-              "high_gc_microchrom_cds_recall_pct": 73.2012,
-              "cds_ortholog_precision_pct": 99.7956,
-              "paralog_gene_fdr_pct": 0.2044,
-              "in_frame_codon_phase_accuracy_pct": 99.3945,
-              "vertebrate_77way_cne_syntenic_recall_pct": 92.7437,
-              "ultraconserved_ucne700_syntenic_recall_pct": 96.4967
+              "strict_1to1_genes_recovered": 10115,
+              "strict_1to1_gene_recall_pct": 93.9968,
+              "strict_1to1_cds_recall_pct": 86.5554,
+              "high_gc_microchrom_cds_recall_pct": 73.4002,
+              "cds_ortholog_precision_pct": 99.7921,
+              "paralog_gene_fdr_pct": 0.2079,
+              "in_frame_codon_phase_accuracy_pct": 99.4548,
+              "vertebrate_77way_cne_syntenic_recall_pct": 92.7611,
+              "ultraconserved_ucne700_syntenic_recall_pct": 96.5089
             },
             {
               "target_species": "geoFor1",
               "strict_1to1_genes_total": 11006,
-              "strict_1to1_genes_recovered": 10384,
-              "strict_1to1_gene_recall_pct": 94.3485,
-              "strict_1to1_cds_recall_pct": 86.7973,
-              "high_gc_microchrom_cds_recall_pct": 74.4897,
-              "cds_ortholog_precision_pct": 99.7122,
-              "paralog_gene_fdr_pct": 0.2878,
-              "in_frame_codon_phase_accuracy_pct": 99.4868,
-              "vertebrate_77way_cne_syntenic_recall_pct": 93.1733,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.2332
+              "strict_1to1_genes_recovered": 10388,
+              "strict_1to1_gene_recall_pct": 94.3849,
+              "strict_1to1_cds_recall_pct": 86.9085,
+              "high_gc_microchrom_cds_recall_pct": 74.6354,
+              "cds_ortholog_precision_pct": 99.7154,
+              "paralog_gene_fdr_pct": 0.2846,
+              "in_frame_codon_phase_accuracy_pct": 99.5568,
+              "vertebrate_77way_cne_syntenic_recall_pct": 93.1753,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.2174
             },
             {
               "target_species": "melUnd1",
               "strict_1to1_genes_total": 9788,
-              "strict_1to1_genes_recovered": 9391,
-              "strict_1to1_gene_recall_pct": 95.944,
-              "strict_1to1_cds_recall_pct": 90.2351,
-              "high_gc_microchrom_cds_recall_pct": 79.504,
-              "cds_ortholog_precision_pct": 99.8909,
-              "paralog_gene_fdr_pct": 0.1091,
-              "in_frame_codon_phase_accuracy_pct": 99.5517,
-              "vertebrate_77way_cne_syntenic_recall_pct": 91.8352,
-              "ultraconserved_ucne700_syntenic_recall_pct": 95.5046
+              "strict_1to1_genes_recovered": 9399,
+              "strict_1to1_gene_recall_pct": 96.0257,
+              "strict_1to1_cds_recall_pct": 90.3391,
+              "high_gc_microchrom_cds_recall_pct": 79.7264,
+              "cds_ortholog_precision_pct": 99.8942,
+              "paralog_gene_fdr_pct": 0.1058,
+              "in_frame_codon_phase_accuracy_pct": 99.6034,
+              "vertebrate_77way_cne_syntenic_recall_pct": 91.8319,
+              "ultraconserved_ucne700_syntenic_recall_pct": 95.5016
             }
           ],
           "overall_9species_aggregate": {
             "total_1to1_species_gene_pairs": 101423,
-            "recovered_1to1_species_gene_pairs": 97065,
-            "strict_1to1_gene_recall_pct": 95.7031,
+            "recovered_1to1_species_gene_pairs": 97085,
+            "strict_1to1_gene_recall_pct": 95.7229,
             "total_1to1_cds_bp_evaluated": 196333593,
-            "true_orthologous_cds_bp_recalled": 176086697,
-            "strict_1to1_cds_recall_pct": 89.6875,
-            "high_gc_microchrom_cds_recall_pct": 81.6578,
-            "cds_ortholog_precision_pct": 99.7811,
-            "paralog_gene_fdr_pct": 0.2189,
-            "in_frame_codon_phase_accuracy_pct": 99.5346,
-            "vertebrate_77way_cne_syntenic_recall_pct": 93.5845,
-            "ultraconserved_ucne700_syntenic_recall_pct": 96.6961
+            "true_orthologous_cds_bp_recalled": 176244178,
+            "strict_1to1_cds_recall_pct": 89.7677,
+            "high_gc_microchrom_cds_recall_pct": 81.7892,
+            "cds_ortholog_precision_pct": 99.7828,
+            "paralog_gene_fdr_pct": 0.2172,
+            "in_frame_codon_phase_accuracy_pct": 99.5863,
+            "vertebrate_77way_cne_syntenic_recall_pct": 93.5872,
+            "ultraconserved_ucne700_syntenic_recall_pct": 96.6937
           }
         },
         "avian_wga_exclusive_regions_audit": {
-          "exclusive_aligned_species_base_pairs": 759177351,
-          "base_sequence_identity_pct": 57.7895,
-          "ncbi_refseq_gene_bracketed_syntenic_pct": 59.889,
-          "interspersed_transposon_te_pct_in_exclusive": 34.6169,
-          "interspersed_transposon_te_pct_in_cactus_shared": 3.2827,
-          "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 2082240,
-          "extra_77way_vertebrate_cne_bp_missed_by_cactus": 2460993
+          "exclusive_aligned_species_base_pairs": 761515350,
+          "base_sequence_identity_pct": 58.0117,
+          "ncbi_refseq_gene_bracketed_syntenic_pct": 59.753,
+          "interspersed_transposon_te_pct_in_exclusive": 34.6108,
+          "interspersed_transposon_te_pct_in_cactus_shared": 3.2781,
+          "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 2084435,
+          "extra_77way_vertebrate_cne_bp_missed_by_cactus": 2456141
         }
       },
       "vs_p3_cactus_orthology": {
@@ -667,16 +667,16 @@
           "non_ref_multi_species_blocks": 0
         },
         "avian_wga_summary": {
-          "total_blocks": 15821337,
-          "multi_species_blocks": 15821337,
-          "non_ref_multi_species_blocks": 1062581
+          "total_blocks": 16665482,
+          "multi_species_blocks": 16665482,
+          "non_ref_multi_species_blocks": 1100806
         },
         "galGal6_conserved_locus_recall": {
           "cactus_ge2_mb": 970.5997,
-          "avian_ge2_mb": 1039.3828,
-          "recall_of_cactus_ge2_pct": 99.9889,
+          "avian_ge2_mb": 1039.5239,
+          "recall_of_cactus_ge2_pct": 99.9891,
           "recall_of_cactus_ge5_conserved_pct": 99.9958,
-          "recall_of_cactus_ge8_ultraconserved_pct": 99.9958
+          "recall_of_cactus_ge8_ultraconserved_pct": 99.996
         },
         "per_species_coverage": [
           {
@@ -685,9 +685,9 @@
             "cactus_unique_aligned_mb": 1006.7146,
             "cactus_unique_coverage_pct": 94.4948,
             "cactus_row_bases_with_dups": 1076441944,
-            "avian_unique_aligned_mb": 1038.2117,
-            "avian_unique_coverage_pct": 97.4512,
-            "avian_row_bases_with_dups": 1038211675
+            "avian_unique_aligned_mb": 1038.3287,
+            "avian_unique_coverage_pct": 97.4622,
+            "avian_row_bases_with_dups": 1038328719
           },
           {
             "species": "melGal5",
@@ -695,9 +695,9 @@
             "cactus_unique_aligned_mb": 937.2726,
             "cactus_unique_coverage_pct": 83.0666,
             "cactus_row_bases_with_dups": 944619091,
-            "avian_unique_aligned_mb": 930.7892,
-            "avian_unique_coverage_pct": 82.492,
-            "avian_row_bases_with_dups": 973565791
+            "avian_unique_aligned_mb": 929.7985,
+            "avian_unique_coverage_pct": 82.4042,
+            "avian_row_bases_with_dups": 973148967
           },
           {
             "species": "cotJap2",
@@ -705,9 +705,9 @@
             "cactus_unique_aligned_mb": 847.6151,
             "cactus_unique_coverage_pct": 91.3716,
             "cactus_row_bases_with_dups": 853146968,
-            "avian_unique_aligned_mb": 871.4748,
-            "avian_unique_coverage_pct": 93.9437,
-            "avian_row_bases_with_dups": 936417039
+            "avian_unique_aligned_mb": 870.6598,
+            "avian_unique_coverage_pct": 93.8558,
+            "avian_row_bases_with_dups": 936061389
           },
           {
             "species": "aquChr2",
@@ -715,9 +715,9 @@
             "cactus_unique_aligned_mb": 867.0132,
             "cactus_unique_coverage_pct": 72.6917,
             "cactus_row_bases_with_dups": 870910692,
-            "avian_unique_aligned_mb": 1036.5598,
-            "avian_unique_coverage_pct": 86.9068,
-            "avian_row_bases_with_dups": 1072795851
+            "avian_unique_aligned_mb": 1035.2983,
+            "avian_unique_coverage_pct": 86.801,
+            "avian_row_bases_with_dups": 1071811890
           },
           {
             "species": "falChe1",
@@ -725,9 +725,9 @@
             "cactus_unique_aligned_mb": 848.8919,
             "cactus_unique_coverage_pct": 72.2577,
             "cactus_row_bases_with_dups": 852663245,
-            "avian_unique_aligned_mb": 985.2201,
-            "avian_unique_coverage_pct": 83.862,
-            "avian_row_bases_with_dups": 1054755787
+            "avian_unique_aligned_mb": 983.2503,
+            "avian_unique_coverage_pct": 83.6943,
+            "avian_row_bases_with_dups": 1053495526
           },
           {
             "species": "falPer1",
@@ -735,9 +735,9 @@
             "cactus_unique_aligned_mb": 850.3521,
             "cactus_unique_coverage_pct": 72.5573,
             "cactus_row_bases_with_dups": 854149193,
-            "avian_unique_aligned_mb": 985.616,
-            "avian_unique_coverage_pct": 84.0988,
-            "avian_row_bases_with_dups": 1056988073
+            "avian_unique_aligned_mb": 983.5047,
+            "avian_unique_coverage_pct": 83.9187,
+            "avian_row_bases_with_dups": 1055377257
           },
           {
             "species": "ficAlb2",
@@ -745,9 +745,9 @@
             "cactus_unique_aligned_mb": 742.2525,
             "cactus_unique_coverage_pct": 66.3707,
             "cactus_row_bases_with_dups": 745436590,
-            "avian_unique_aligned_mb": 897.8607,
-            "avian_unique_coverage_pct": 80.2849,
-            "avian_row_bases_with_dups": 958571866
+            "avian_unique_aligned_mb": 896.6095,
+            "avian_unique_coverage_pct": 80.173,
+            "avian_row_bases_with_dups": 957869740
           },
           {
             "species": "taeGut2",
@@ -755,9 +755,9 @@
             "cactus_unique_aligned_mb": 837.7351,
             "cactus_unique_coverage_pct": 67.9905,
             "cactus_row_bases_with_dups": 841076716,
-            "avian_unique_aligned_mb": 881.4464,
-            "avian_unique_coverage_pct": 71.5381,
-            "avian_row_bases_with_dups": 974809160
+            "avian_unique_aligned_mb": 880.1343,
+            "avian_unique_coverage_pct": 71.4316,
+            "avian_row_bases_with_dups": 973982316
           },
           {
             "species": "geoFor1",
@@ -765,9 +765,9 @@
             "cactus_unique_aligned_mb": 745.7003,
             "cactus_unique_coverage_pct": 69.9996,
             "cactus_row_bases_with_dups": 749119909,
-            "avian_unique_aligned_mb": 866.6505,
-            "avian_unique_coverage_pct": 81.3533,
-            "avian_row_bases_with_dups": 957789200
+            "avian_unique_aligned_mb": 864.9179,
+            "avian_unique_coverage_pct": 81.1907,
+            "avian_row_bases_with_dups": 956396057
           },
           {
             "species": "melUnd1",
@@ -775,163 +775,163 @@
             "cactus_unique_aligned_mb": 785.5022,
             "cactus_unique_coverage_pct": 70.299,
             "cactus_row_bases_with_dups": 788916695,
-            "avian_unique_aligned_mb": 887.1894,
-            "avian_unique_coverage_pct": 79.3995,
-            "avian_row_bases_with_dups": 969836002
+            "avian_unique_aligned_mb": 885.8222,
+            "avian_unique_coverage_pct": 79.2772,
+            "avian_row_bases_with_dups": 968969563
           }
         ],
         "pairwise_orthology_concordance_vs_cactus": [
           {
             "target_species": "melGal5",
             "cactus_ref_mapped_mb": 936.284,
-            "avian_ref_mapped_mb": 980.8651,
-            "shared_ref_mapped_mb": 926.951,
-            "same_scaffold_concordance_pct": 99.2177,
-            "same_scaffold_and_strand_pct": 98.6454,
-            "exact_base_100bp_concordance_pct": 96.9303,
-            "exact_locus_500bp_concordance_pct": 97.5745,
-            "syntenic_locus_2kb_concordance_pct": 97.8034,
-            "syntenic_locus_10kb_concordance_pct": 97.9292,
-            "deep5_conserved_recall_pct": 99.1252,
-            "deep5_conserved_2kb_precision_pct": 98.0732
+            "avian_ref_mapped_mb": 981.3061,
+            "shared_ref_mapped_mb": 926.9704,
+            "same_scaffold_concordance_pct": 99.2094,
+            "same_scaffold_and_strand_pct": 98.6273,
+            "exact_base_100bp_concordance_pct": 96.8882,
+            "exact_locus_500bp_concordance_pct": 97.5219,
+            "syntenic_locus_2kb_concordance_pct": 97.7516,
+            "syntenic_locus_10kb_concordance_pct": 97.881,
+            "deep5_conserved_recall_pct": 99.126,
+            "deep5_conserved_2kb_precision_pct": 98.0256
           },
           {
             "target_species": "cotJap2",
             "cactus_ref_mapped_mb": 873.0419,
-            "avian_ref_mapped_mb": 951.022,
-            "shared_ref_mapped_mb": 862.6185,
-            "same_scaffold_concordance_pct": 99.6186,
-            "same_scaffold_and_strand_pct": 98.9905,
-            "exact_base_100bp_concordance_pct": 97.5344,
-            "exact_locus_500bp_concordance_pct": 98.3437,
-            "syntenic_locus_2kb_concordance_pct": 98.6261,
-            "syntenic_locus_10kb_concordance_pct": 98.8421,
-            "deep5_conserved_recall_pct": 98.9421,
-            "deep5_conserved_2kb_precision_pct": 98.9116
+            "avian_ref_mapped_mb": 951.6643,
+            "shared_ref_mapped_mb": 862.6095,
+            "same_scaffold_concordance_pct": 99.6158,
+            "same_scaffold_and_strand_pct": 98.9767,
+            "exact_base_100bp_concordance_pct": 97.5349,
+            "exact_locus_500bp_concordance_pct": 98.324,
+            "syntenic_locus_2kb_concordance_pct": 98.6061,
+            "syntenic_locus_10kb_concordance_pct": 98.8277,
+            "deep5_conserved_recall_pct": 98.941,
+            "deep5_conserved_2kb_precision_pct": 98.8958
           },
           {
             "target_species": "aquChr2",
             "cactus_ref_mapped_mb": 875.9264,
-            "avian_ref_mapped_mb": 951.1355,
-            "shared_ref_mapped_mb": 865.4313,
-            "same_scaffold_concordance_pct": 99.5918,
-            "same_scaffold_and_strand_pct": 99.3138,
-            "exact_base_100bp_concordance_pct": 93.8412,
-            "exact_locus_500bp_concordance_pct": 96.8036,
-            "syntenic_locus_2kb_concordance_pct": 98.3352,
-            "syntenic_locus_10kb_concordance_pct": 99.0336,
-            "deep5_conserved_recall_pct": 98.8135,
-            "deep5_conserved_2kb_precision_pct": 98.3582
+            "avian_ref_mapped_mb": 951.1556,
+            "shared_ref_mapped_mb": 865.296,
+            "same_scaffold_concordance_pct": 99.5903,
+            "same_scaffold_and_strand_pct": 99.3067,
+            "exact_base_100bp_concordance_pct": 93.8248,
+            "exact_locus_500bp_concordance_pct": 96.7613,
+            "syntenic_locus_2kb_concordance_pct": 98.2985,
+            "syntenic_locus_10kb_concordance_pct": 99.0149,
+            "deep5_conserved_recall_pct": 98.798,
+            "deep5_conserved_2kb_precision_pct": 98.3216
           },
           {
             "target_species": "falChe1",
             "cactus_ref_mapped_mb": 865.7197,
-            "avian_ref_mapped_mb": 954.6392,
-            "shared_ref_mapped_mb": 854.967,
-            "same_scaffold_concordance_pct": 99.2832,
-            "same_scaffold_and_strand_pct": 98.2852,
-            "exact_base_100bp_concordance_pct": 92.7619,
-            "exact_locus_500bp_concordance_pct": 95.7282,
-            "syntenic_locus_2kb_concordance_pct": 97.1862,
-            "syntenic_locus_10kb_concordance_pct": 97.9044,
-            "deep5_conserved_recall_pct": 98.7606,
-            "deep5_conserved_2kb_precision_pct": 97.1935
+            "avian_ref_mapped_mb": 954.8643,
+            "shared_ref_mapped_mb": 854.825,
+            "same_scaffold_concordance_pct": 99.2699,
+            "same_scaffold_and_strand_pct": 98.2429,
+            "exact_base_100bp_concordance_pct": 92.7017,
+            "exact_locus_500bp_concordance_pct": 95.6428,
+            "syntenic_locus_2kb_concordance_pct": 97.1073,
+            "syntenic_locus_10kb_concordance_pct": 97.8436,
+            "deep5_conserved_recall_pct": 98.7443,
+            "deep5_conserved_2kb_precision_pct": 97.1144
           },
           {
             "target_species": "falPer1",
             "cactus_ref_mapped_mb": 866.5151,
-            "avian_ref_mapped_mb": 961.081,
-            "shared_ref_mapped_mb": 857.0532,
-            "same_scaffold_concordance_pct": 99.3971,
-            "same_scaffold_and_strand_pct": 98.5134,
-            "exact_base_100bp_concordance_pct": 92.6967,
-            "exact_locus_500bp_concordance_pct": 95.6571,
-            "syntenic_locus_2kb_concordance_pct": 97.1317,
-            "syntenic_locus_10kb_concordance_pct": 98.0047,
-            "deep5_conserved_recall_pct": 98.9105,
-            "deep5_conserved_2kb_precision_pct": 97.1408
+            "avian_ref_mapped_mb": 961.0912,
+            "shared_ref_mapped_mb": 856.8984,
+            "same_scaffold_concordance_pct": 99.3899,
+            "same_scaffold_and_strand_pct": 98.4762,
+            "exact_base_100bp_concordance_pct": 92.6314,
+            "exact_locus_500bp_concordance_pct": 95.5649,
+            "syntenic_locus_2kb_concordance_pct": 97.0464,
+            "syntenic_locus_10kb_concordance_pct": 97.9476,
+            "deep5_conserved_recall_pct": 98.8925,
+            "deep5_conserved_2kb_precision_pct": 97.0553
           },
           {
             "target_species": "ficAlb2",
             "cactus_ref_mapped_mb": 785.0971,
-            "avian_ref_mapped_mb": 891.3345,
-            "shared_ref_mapped_mb": 762.5017,
-            "same_scaffold_concordance_pct": 99.4575,
-            "same_scaffold_and_strand_pct": 98.3629,
-            "exact_base_100bp_concordance_pct": 91.3948,
-            "exact_locus_500bp_concordance_pct": 95.2246,
-            "syntenic_locus_2kb_concordance_pct": 97.3934,
-            "syntenic_locus_10kb_concordance_pct": 98.0511,
-            "deep5_conserved_recall_pct": 97.1226,
-            "deep5_conserved_2kb_precision_pct": 97.395
+            "avian_ref_mapped_mb": 892.415,
+            "shared_ref_mapped_mb": 762.5548,
+            "same_scaffold_concordance_pct": 99.4527,
+            "same_scaffold_and_strand_pct": 98.3447,
+            "exact_base_100bp_concordance_pct": 91.3678,
+            "exact_locus_500bp_concordance_pct": 95.1707,
+            "syntenic_locus_2kb_concordance_pct": 97.354,
+            "syntenic_locus_10kb_concordance_pct": 98.0213,
+            "deep5_conserved_recall_pct": 97.1293,
+            "deep5_conserved_2kb_precision_pct": 97.3557
           },
           {
             "target_species": "taeGut2",
             "cactus_ref_mapped_mb": 774.9774,
-            "avian_ref_mapped_mb": 913.3655,
-            "shared_ref_mapped_mb": 757.1373,
-            "same_scaffold_concordance_pct": 98.0402,
-            "same_scaffold_and_strand_pct": 96.4119,
-            "exact_base_100bp_concordance_pct": 88.7873,
-            "exact_locus_500bp_concordance_pct": 91.8909,
-            "syntenic_locus_2kb_concordance_pct": 93.5441,
-            "syntenic_locus_10kb_concordance_pct": 95.2576,
-            "deep5_conserved_recall_pct": 97.698,
-            "deep5_conserved_2kb_precision_pct": 93.5449
+            "avian_ref_mapped_mb": 914.2552,
+            "shared_ref_mapped_mb": 757.1764,
+            "same_scaffold_concordance_pct": 98.025,
+            "same_scaffold_and_strand_pct": 96.3659,
+            "exact_base_100bp_concordance_pct": 88.7174,
+            "exact_locus_500bp_concordance_pct": 91.791,
+            "syntenic_locus_2kb_concordance_pct": 93.4518,
+            "syntenic_locus_10kb_concordance_pct": 95.1819,
+            "deep5_conserved_recall_pct": 97.7031,
+            "deep5_conserved_2kb_precision_pct": 93.4526
           },
           {
             "target_species": "geoFor1",
             "cactus_ref_mapped_mb": 783.0175,
-            "avian_ref_mapped_mb": 913.8778,
-            "shared_ref_mapped_mb": 766.2877,
-            "same_scaffold_concordance_pct": 98.7086,
-            "same_scaffold_and_strand_pct": 97.8107,
-            "exact_base_100bp_concordance_pct": 91.4499,
-            "exact_locus_500bp_concordance_pct": 94.7787,
-            "syntenic_locus_2kb_concordance_pct": 96.4132,
-            "syntenic_locus_10kb_concordance_pct": 97.3173,
-            "deep5_conserved_recall_pct": 97.8636,
-            "deep5_conserved_2kb_precision_pct": 96.4142
+            "avian_ref_mapped_mb": 914.2602,
+            "shared_ref_mapped_mb": 766.1747,
+            "same_scaffold_concordance_pct": 98.6932,
+            "same_scaffold_and_strand_pct": 97.7769,
+            "exact_base_100bp_concordance_pct": 91.4034,
+            "exact_locus_500bp_concordance_pct": 94.705,
+            "syntenic_locus_2kb_concordance_pct": 96.3501,
+            "syntenic_locus_10kb_concordance_pct": 97.2676,
+            "deep5_conserved_recall_pct": 97.8491,
+            "deep5_conserved_2kb_precision_pct": 96.3511
           },
           {
             "target_species": "melUnd1",
             "cactus_ref_mapped_mb": 813.3177,
-            "avian_ref_mapped_mb": 922.7705,
-            "shared_ref_mapped_mb": 796.258,
-            "same_scaffold_concordance_pct": 97.6085,
-            "same_scaffold_and_strand_pct": 96.9926,
-            "exact_base_100bp_concordance_pct": 90.8658,
-            "exact_locus_500bp_concordance_pct": 94.0157,
-            "syntenic_locus_2kb_concordance_pct": 95.6259,
-            "syntenic_locus_10kb_concordance_pct": 96.5146,
-            "deep5_conserved_recall_pct": 97.9166,
-            "deep5_conserved_2kb_precision_pct": 95.6485
+            "avian_ref_mapped_mb": 923.0515,
+            "shared_ref_mapped_mb": 796.1196,
+            "same_scaffold_concordance_pct": 97.5908,
+            "same_scaffold_and_strand_pct": 96.9605,
+            "exact_base_100bp_concordance_pct": 90.8244,
+            "exact_locus_500bp_concordance_pct": 93.9423,
+            "syntenic_locus_2kb_concordance_pct": 95.5575,
+            "syntenic_locus_10kb_concordance_pct": 96.4663,
+            "deep5_conserved_recall_pct": 97.8995,
+            "deep5_conserved_2kb_precision_pct": 95.5799
           }
         ],
         "overall_weighted_orthology_concordance": {
-          "total_shared_species_locus_mb": 7449.2058,
-          "same_scaffold_pct": 99.0162,
-          "same_scaffold_and_strand_pct": 98.188,
-          "exact_base_100bp_pct": 93.0696,
-          "exact_locus_500bp_pct": 95.6553,
-          "syntenic_locus_2kb_pct": 96.9617,
-          "syntenic_locus_10kb_pct": 97.6959,
-          "deep5_conserved_recall_pct": 98.3751,
-          "deep5_conserved_2kb_precision_pct": 97.0078
+          "total_shared_species_locus_mb": 7448.6247,
+          "same_scaffold_pct": 99.0068,
+          "same_scaffold_and_strand_pct": 98.1608,
+          "exact_base_100bp_pct": 93.029,
+          "exact_locus_500bp_pct": 95.59,
+          "syntenic_locus_2kb_pct": 96.9025,
+          "syntenic_locus_10kb_pct": 97.6514,
+          "deep5_conserved_recall_pct": 98.3671,
+          "deep5_conserved_2kb_precision_pct": 96.9491
         }
       },
       "maf_base_validation": {
         "checked_blocks": 3000,
-        "checked_rows": 17685,
-        "minus_strand_rows": 6882,
+        "checked_rows": 20891,
+        "minus_strand_rows": 8850,
         "coordinate_or_base_mismatches": 0,
         "sample_locus": "galGal6:chr1:18-123"
       }
     },
     "NeoWGA_CPU_72C": {
-      "maf_sha256": "89ef069d8a63dcf1d22f084c4ec2913522ae097c8756648048fd124ca433c3e4",
+      "maf_sha256": "9197c25ad2116161d8c2d9833a07dd38e843cd337dd107d6924780ab9010b2c3",
       "wga_stats": {
-        "software": "NeoWGA_v2.4",
+        "software": "NeoWGA_v2.5",
         "complexity_mode": "Strict_O(N)",
         "backend": "CPU_AVX512",
         "threads": 72,
@@ -939,32 +939,32 @@
         "clade_medoids": 7,
         "sparse_synteny_edges": 29,
         "all_pairs_edges_would_be": 45,
-        "peak_rss_mb": 103682.5039,
+        "peak_rss_mb": 64859.4297,
         "total_input_bp": 11194017386,
-        "synteny_blocks": 175679,
+        "synteny_blocks": 175204,
         "clades_boosted": 2,
         "timings_sec": {
           "prep_cold_fasta_sec": 0.0,
-          "load_avian2b_sec": 26.6759,
-          "stage1_synteny_graph_sec": 25.4899,
+          "load_avian2b_sec": 9.2139,
+          "stage1_synteny_graph_sec": 27.2641,
           "stage2a_clade_consensus_sec": 0.0,
-          "stage2b_block_align_sec": 572.337,
+          "stage2b_block_align_sec": 578.758,
           "gpu_upload_sec": 0.0,
           "gpu_kernel_sec": 0.0,
-          "stage3_block_msa_nw_sec": 214.2495,
-          "export_maf_avmsa_sec": 86.4548,
-          "core_wga_msa_sec": 812.0764,
-          "warm_end_to_end_sec": 925.2071,
-          "total_wall_sec": 925.457
+          "stage3_block_msa_nw_sec": 235.6336,
+          "export_maf_avmsa_sec": 33.7427,
+          "core_wga_msa_sec": 841.6556,
+          "warm_end_to_end_sec": 884.6122,
+          "total_wall_sec": 885.4353
         },
         "msa_summary": {
-          "maf_blocks": 15821337,
-          "total_alignment_columns": 1543981765,
-          "conserved_columns": 946381520,
-          "ultraconserved_elements_count": 96767,
-          "ultraconserved_elements_bp": 42763640,
-          "maf_size_mb": 17533.8274,
-          "avmsa_index_mb": 3917.6332
+          "maf_blocks": 16665482,
+          "total_alignment_columns": 1541952390,
+          "conserved_columns": 946927484,
+          "ultraconserved_elements_count": 118471,
+          "ultraconserved_elements_bp": 49273366,
+          "maf_size_mb": 17820.498,
+          "avmsa_index_mb": 4138.3643
         },
         "per_species_coverage": [
           {
@@ -972,103 +972,103 @@
             "total_bp": 1065365425,
             "contigs": 464,
             "is_draft": false,
-            "aligned_bp": 1038211675,
-            "aligned_mb": 1038.2117,
-            "aligned_pct": 97.4512
+            "aligned_bp": 1038328719,
+            "aligned_mb": 1038.3287,
+            "aligned_pct": 97.4622
           },
           {
             "name": "melGal5",
             "total_bp": 1128339136,
             "contigs": 231286,
             "is_draft": true,
-            "aligned_bp": 930789196,
-            "aligned_mb": 930.7892,
-            "aligned_pct": 82.492
+            "aligned_bp": 929798533,
+            "aligned_mb": 929.7985,
+            "aligned_pct": 82.4042
           },
           {
             "name": "cotJap2",
             "total_bp": 927656957,
             "contigs": 2012,
             "is_draft": false,
-            "aligned_bp": 871474835,
-            "aligned_mb": 871.4748,
-            "aligned_pct": 93.9437
+            "aligned_bp": 870659750,
+            "aligned_mb": 870.6598,
+            "aligned_pct": 93.8558
           },
           {
             "name": "aquChr2",
             "total_bp": 1192725744,
             "contigs": 1141,
             "is_draft": false,
-            "aligned_bp": 1036559754,
-            "aligned_mb": 1036.5598,
-            "aligned_pct": 86.9068
+            "aligned_bp": 1035298341,
+            "aligned_mb": 1035.2983,
+            "aligned_pct": 86.801
           },
           {
             "name": "falChe1",
             "total_bp": 1174811715,
             "contigs": 5863,
             "is_draft": true,
-            "aligned_bp": 985220096,
-            "aligned_mb": 985.2201,
-            "aligned_pct": 83.862
+            "aligned_bp": 983250254,
+            "aligned_mb": 983.2503,
+            "aligned_pct": 83.6943
           },
           {
             "name": "falPer1",
             "total_bp": 1171973431,
             "contigs": 7021,
             "is_draft": true,
-            "aligned_bp": 985616041,
-            "aligned_mb": 985.616,
-            "aligned_pct": 84.0988
+            "aligned_bp": 983504742,
+            "aligned_mb": 983.5047,
+            "aligned_pct": 83.9187
           },
           {
             "name": "ficAlb2",
             "total_bp": 1118343587,
             "contigs": 21428,
             "is_draft": true,
-            "aligned_bp": 897860694,
-            "aligned_mb": 897.8607,
-            "aligned_pct": 80.2849
+            "aligned_bp": 896609542,
+            "aligned_mb": 896.6095,
+            "aligned_pct": 80.173
           },
           {
             "name": "taeGut2",
             "total_bp": 1232135591,
             "contigs": 37096,
             "is_draft": true,
-            "aligned_bp": 881446407,
-            "aligned_mb": 881.4464,
-            "aligned_pct": 71.5381
+            "aligned_bp": 880134335,
+            "aligned_mb": 880.1343,
+            "aligned_pct": 71.4316
           },
           {
             "name": "geoFor1",
             "total_bp": 1065292181,
             "contigs": 27239,
             "is_draft": true,
-            "aligned_bp": 866650518,
-            "aligned_mb": 866.6505,
-            "aligned_pct": 81.3533
+            "aligned_bp": 864917880,
+            "aligned_mb": 864.9179,
+            "aligned_pct": 81.1907
           },
           {
             "name": "melUnd1",
             "total_bp": 1117373619,
             "contigs": 25212,
             "is_draft": true,
-            "aligned_bp": 887189425,
-            "aligned_mb": 887.1894,
-            "aligned_pct": 79.3995
+            "aligned_bp": 885822153,
+            "aligned_mb": 885.8222,
+            "aligned_pct": 79.2772
           }
         ],
         "reference_k_way_depth_mb": {
           "ge_1_species_mb": 1065.3654,
-          "ge_2_species_mb": 1038.2117,
-          "ge_3_species_mb": 1026.4256,
-          "ge_4_species_mb": 1008.6937,
-          "ge_5_species_mb": 987.8178,
-          "ge_6_species_mb": 961.8337,
-          "ge_7_species_mb": 926.6365,
-          "ge_8_species_mb": 871.3121,
-          "ge_9_species_mb": 789.1959,
-          "ge_10_species_mb": 618.8832
+          "ge_2_species_mb": 1038.3287,
+          "ge_3_species_mb": 1026.6442,
+          "ge_4_species_mb": 1008.9845,
+          "ge_5_species_mb": 988.1648,
+          "ge_6_species_mb": 962.1028,
+          "ge_7_species_mb": 926.62,
+          "ge_8_species_mb": 870.8168,
+          "ge_9_species_mb": 787.4718,
+          "ge_10_species_mb": 614.0373
         },
         "clade_medoid_names": [
           "galGal6",
@@ -1201,8 +1201,8 @@
             0.0
           ]
         ],
-        "outer_wall_sec": 945.3493,
-        "maf_sha256": "89ef069d8a63dcf1d22f084c4ec2913522ae097c8756648048fd124ca433c3e4"
+        "outer_wall_sec": 887.5013,
+        "maf_sha256": "9197c25ad2116161d8c2d9833a07dd38e843cd337dd107d6924780ab9010b2c3"
       },
       "independent_biological_truth_vs_cactus": {
         "Progressive_Cactus_v4_0_0_17h": {
@@ -1347,142 +1347,142 @@
               "strict_1to1_genes_total": 10801,
               "strict_1to1_genes_recovered": 10089,
               "strict_1to1_gene_recall_pct": 93.408,
-              "strict_1to1_cds_recall_pct": 87.0813,
-              "high_gc_microchrom_cds_recall_pct": 82.8574,
-              "cds_ortholog_precision_pct": 99.6953,
-              "paralog_gene_fdr_pct": 0.3047,
-              "in_frame_codon_phase_accuracy_pct": 99.7101,
-              "vertebrate_77way_cne_syntenic_recall_pct": 91.6261,
-              "ultraconserved_ucne700_syntenic_recall_pct": 93.1476
+              "strict_1to1_cds_recall_pct": 87.0566,
+              "high_gc_microchrom_cds_recall_pct": 82.8237,
+              "cds_ortholog_precision_pct": 99.7006,
+              "paralog_gene_fdr_pct": 0.2994,
+              "in_frame_codon_phase_accuracy_pct": 99.721,
+              "vertebrate_77way_cne_syntenic_recall_pct": 91.6178,
+              "ultraconserved_ucne700_syntenic_recall_pct": 93.1338
             },
             {
               "target_species": "cotJap2",
               "strict_1to1_genes_total": 12069,
-              "strict_1to1_genes_recovered": 11869,
-              "strict_1to1_gene_recall_pct": 98.3429,
-              "strict_1to1_cds_recall_pct": 95.9211,
-              "high_gc_microchrom_cds_recall_pct": 90.6643,
-              "cds_ortholog_precision_pct": 99.876,
-              "paralog_gene_fdr_pct": 0.124,
-              "in_frame_codon_phase_accuracy_pct": 99.6099,
-              "vertebrate_77way_cne_syntenic_recall_pct": 95.7205,
-              "ultraconserved_ucne700_syntenic_recall_pct": 98.4878
+              "strict_1to1_genes_recovered": 11867,
+              "strict_1to1_gene_recall_pct": 98.3263,
+              "strict_1to1_cds_recall_pct": 95.9765,
+              "high_gc_microchrom_cds_recall_pct": 90.7477,
+              "cds_ortholog_precision_pct": 99.8765,
+              "paralog_gene_fdr_pct": 0.1235,
+              "in_frame_codon_phase_accuracy_pct": 99.6421,
+              "vertebrate_77way_cne_syntenic_recall_pct": 95.7121,
+              "ultraconserved_ucne700_syntenic_recall_pct": 98.4841
             },
             {
               "target_species": "aquChr2",
               "strict_1to1_genes_total": 12057,
-              "strict_1to1_genes_recovered": 11701,
-              "strict_1to1_gene_recall_pct": 97.0474,
-              "strict_1to1_cds_recall_pct": 92.1481,
-              "high_gc_microchrom_cds_recall_pct": 85.7599,
-              "cds_ortholog_precision_pct": 99.7925,
-              "paralog_gene_fdr_pct": 0.2075,
-              "in_frame_codon_phase_accuracy_pct": 99.5223,
-              "vertebrate_77way_cne_syntenic_recall_pct": 95.1248,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.8405
+              "strict_1to1_genes_recovered": 11704,
+              "strict_1to1_gene_recall_pct": 97.0722,
+              "strict_1to1_cds_recall_pct": 92.241,
+              "high_gc_microchrom_cds_recall_pct": 85.8964,
+              "cds_ortholog_precision_pct": 99.7922,
+              "paralog_gene_fdr_pct": 0.2078,
+              "in_frame_codon_phase_accuracy_pct": 99.5747,
+              "vertebrate_77way_cne_syntenic_recall_pct": 95.1259,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.8313
             },
             {
               "target_species": "falChe1",
               "strict_1to1_genes_total": 11580,
-              "strict_1to1_genes_recovered": 11095,
-              "strict_1to1_gene_recall_pct": 95.8117,
-              "strict_1to1_cds_recall_pct": 88.8468,
-              "high_gc_microchrom_cds_recall_pct": 80.9479,
-              "cds_ortholog_precision_pct": 99.7221,
-              "paralog_gene_fdr_pct": 0.2779,
-              "in_frame_codon_phase_accuracy_pct": 99.5308,
-              "vertebrate_77way_cne_syntenic_recall_pct": 93.873,
-              "ultraconserved_ucne700_syntenic_recall_pct": 96.642
+              "strict_1to1_genes_recovered": 11096,
+              "strict_1to1_gene_recall_pct": 95.8204,
+              "strict_1to1_cds_recall_pct": 88.9355,
+              "high_gc_microchrom_cds_recall_pct": 81.1253,
+              "cds_ortholog_precision_pct": 99.726,
+              "paralog_gene_fdr_pct": 0.274,
+              "in_frame_codon_phase_accuracy_pct": 99.5964,
+              "vertebrate_77way_cne_syntenic_recall_pct": 93.8755,
+              "ultraconserved_ucne700_syntenic_recall_pct": 96.6345
             },
             {
               "target_species": "falPer1",
               "strict_1to1_genes_total": 11693,
-              "strict_1to1_genes_recovered": 11238,
-              "strict_1to1_gene_recall_pct": 96.1088,
-              "strict_1to1_cds_recall_pct": 89.5772,
-              "high_gc_microchrom_cds_recall_pct": 81.7974,
-              "cds_ortholog_precision_pct": 99.7362,
-              "paralog_gene_fdr_pct": 0.2638,
-              "in_frame_codon_phase_accuracy_pct": 99.5334,
-              "vertebrate_77way_cne_syntenic_recall_pct": 94.0598,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.4716
+              "strict_1to1_genes_recovered": 11243,
+              "strict_1to1_gene_recall_pct": 96.1515,
+              "strict_1to1_cds_recall_pct": 89.6563,
+              "high_gc_microchrom_cds_recall_pct": 81.9255,
+              "cds_ortholog_precision_pct": 99.734,
+              "paralog_gene_fdr_pct": 0.266,
+              "in_frame_codon_phase_accuracy_pct": 99.5888,
+              "vertebrate_77way_cne_syntenic_recall_pct": 94.0521,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.4702
             },
             {
               "target_species": "ficAlb2",
               "strict_1to1_genes_total": 11668,
-              "strict_1to1_genes_recovered": 11185,
-              "strict_1to1_gene_recall_pct": 95.8605,
-              "strict_1to1_cds_recall_pct": 89.4167,
-              "high_gc_microchrom_cds_recall_pct": 79.2312,
-              "cds_ortholog_precision_pct": 99.8032,
-              "paralog_gene_fdr_pct": 0.1968,
-              "in_frame_codon_phase_accuracy_pct": 99.4751,
-              "vertebrate_77way_cne_syntenic_recall_pct": 94.1046,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.4414
+              "strict_1to1_genes_recovered": 11184,
+              "strict_1to1_gene_recall_pct": 95.8519,
+              "strict_1to1_cds_recall_pct": 89.5483,
+              "high_gc_microchrom_cds_recall_pct": 79.4109,
+              "cds_ortholog_precision_pct": 99.8089,
+              "paralog_gene_fdr_pct": 0.1911,
+              "in_frame_codon_phase_accuracy_pct": 99.5409,
+              "vertebrate_77way_cne_syntenic_recall_pct": 94.1327,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.4617
             },
             {
               "target_species": "taeGut2",
               "strict_1to1_genes_total": 10761,
-              "strict_1to1_genes_recovered": 10113,
-              "strict_1to1_gene_recall_pct": 93.9783,
-              "strict_1to1_cds_recall_pct": 86.4777,
-              "high_gc_microchrom_cds_recall_pct": 73.2012,
-              "cds_ortholog_precision_pct": 99.7956,
-              "paralog_gene_fdr_pct": 0.2044,
-              "in_frame_codon_phase_accuracy_pct": 99.3945,
-              "vertebrate_77way_cne_syntenic_recall_pct": 92.7437,
-              "ultraconserved_ucne700_syntenic_recall_pct": 96.4967
+              "strict_1to1_genes_recovered": 10115,
+              "strict_1to1_gene_recall_pct": 93.9968,
+              "strict_1to1_cds_recall_pct": 86.5554,
+              "high_gc_microchrom_cds_recall_pct": 73.4002,
+              "cds_ortholog_precision_pct": 99.7921,
+              "paralog_gene_fdr_pct": 0.2079,
+              "in_frame_codon_phase_accuracy_pct": 99.4548,
+              "vertebrate_77way_cne_syntenic_recall_pct": 92.7611,
+              "ultraconserved_ucne700_syntenic_recall_pct": 96.5089
             },
             {
               "target_species": "geoFor1",
               "strict_1to1_genes_total": 11006,
-              "strict_1to1_genes_recovered": 10384,
-              "strict_1to1_gene_recall_pct": 94.3485,
-              "strict_1to1_cds_recall_pct": 86.7973,
-              "high_gc_microchrom_cds_recall_pct": 74.4897,
-              "cds_ortholog_precision_pct": 99.7122,
-              "paralog_gene_fdr_pct": 0.2878,
-              "in_frame_codon_phase_accuracy_pct": 99.4868,
-              "vertebrate_77way_cne_syntenic_recall_pct": 93.1733,
-              "ultraconserved_ucne700_syntenic_recall_pct": 97.2332
+              "strict_1to1_genes_recovered": 10388,
+              "strict_1to1_gene_recall_pct": 94.3849,
+              "strict_1to1_cds_recall_pct": 86.9085,
+              "high_gc_microchrom_cds_recall_pct": 74.6354,
+              "cds_ortholog_precision_pct": 99.7154,
+              "paralog_gene_fdr_pct": 0.2846,
+              "in_frame_codon_phase_accuracy_pct": 99.5568,
+              "vertebrate_77way_cne_syntenic_recall_pct": 93.1753,
+              "ultraconserved_ucne700_syntenic_recall_pct": 97.2174
             },
             {
               "target_species": "melUnd1",
               "strict_1to1_genes_total": 9788,
-              "strict_1to1_genes_recovered": 9391,
-              "strict_1to1_gene_recall_pct": 95.944,
-              "strict_1to1_cds_recall_pct": 90.2351,
-              "high_gc_microchrom_cds_recall_pct": 79.504,
-              "cds_ortholog_precision_pct": 99.8909,
-              "paralog_gene_fdr_pct": 0.1091,
-              "in_frame_codon_phase_accuracy_pct": 99.5517,
-              "vertebrate_77way_cne_syntenic_recall_pct": 91.8352,
-              "ultraconserved_ucne700_syntenic_recall_pct": 95.5046
+              "strict_1to1_genes_recovered": 9399,
+              "strict_1to1_gene_recall_pct": 96.0257,
+              "strict_1to1_cds_recall_pct": 90.3391,
+              "high_gc_microchrom_cds_recall_pct": 79.7264,
+              "cds_ortholog_precision_pct": 99.8942,
+              "paralog_gene_fdr_pct": 0.1058,
+              "in_frame_codon_phase_accuracy_pct": 99.6034,
+              "vertebrate_77way_cne_syntenic_recall_pct": 91.8319,
+              "ultraconserved_ucne700_syntenic_recall_pct": 95.5016
             }
           ],
           "overall_9species_aggregate": {
             "total_1to1_species_gene_pairs": 101423,
-            "recovered_1to1_species_gene_pairs": 97065,
-            "strict_1to1_gene_recall_pct": 95.7031,
+            "recovered_1to1_species_gene_pairs": 97085,
+            "strict_1to1_gene_recall_pct": 95.7229,
             "total_1to1_cds_bp_evaluated": 196333593,
-            "true_orthologous_cds_bp_recalled": 176086697,
-            "strict_1to1_cds_recall_pct": 89.6875,
-            "high_gc_microchrom_cds_recall_pct": 81.6578,
-            "cds_ortholog_precision_pct": 99.7811,
-            "paralog_gene_fdr_pct": 0.2189,
-            "in_frame_codon_phase_accuracy_pct": 99.5346,
-            "vertebrate_77way_cne_syntenic_recall_pct": 93.5845,
-            "ultraconserved_ucne700_syntenic_recall_pct": 96.6961
+            "true_orthologous_cds_bp_recalled": 176244178,
+            "strict_1to1_cds_recall_pct": 89.7677,
+            "high_gc_microchrom_cds_recall_pct": 81.7892,
+            "cds_ortholog_precision_pct": 99.7828,
+            "paralog_gene_fdr_pct": 0.2172,
+            "in_frame_codon_phase_accuracy_pct": 99.5863,
+            "vertebrate_77way_cne_syntenic_recall_pct": 93.5872,
+            "ultraconserved_ucne700_syntenic_recall_pct": 96.6937
           }
         },
         "avian_wga_exclusive_regions_audit": {
-          "exclusive_aligned_species_base_pairs": 759177351,
-          "base_sequence_identity_pct": 57.7895,
-          "ncbi_refseq_gene_bracketed_syntenic_pct": 59.889,
-          "interspersed_transposon_te_pct_in_exclusive": 34.6169,
-          "interspersed_transposon_te_pct_in_cactus_shared": 3.2827,
-          "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 2082240,
-          "extra_77way_vertebrate_cne_bp_missed_by_cactus": 2460993
+          "exclusive_aligned_species_base_pairs": 761515350,
+          "base_sequence_identity_pct": 58.0117,
+          "ncbi_refseq_gene_bracketed_syntenic_pct": 59.753,
+          "interspersed_transposon_te_pct_in_exclusive": 34.6108,
+          "interspersed_transposon_te_pct_in_cactus_shared": 3.2781,
+          "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 2084435,
+          "extra_77way_vertebrate_cne_bp_missed_by_cactus": 2456141
         }
       },
       "vs_p3_cactus_orthology": {
@@ -1493,16 +1493,16 @@
           "non_ref_multi_species_blocks": 0
         },
         "avian_wga_summary": {
-          "total_blocks": 15821337,
-          "multi_species_blocks": 15821337,
-          "non_ref_multi_species_blocks": 1062581
+          "total_blocks": 16665482,
+          "multi_species_blocks": 16665482,
+          "non_ref_multi_species_blocks": 1100806
         },
         "galGal6_conserved_locus_recall": {
           "cactus_ge2_mb": 970.5997,
-          "avian_ge2_mb": 1039.3828,
-          "recall_of_cactus_ge2_pct": 99.9889,
+          "avian_ge2_mb": 1039.5239,
+          "recall_of_cactus_ge2_pct": 99.9891,
           "recall_of_cactus_ge5_conserved_pct": 99.9958,
-          "recall_of_cactus_ge8_ultraconserved_pct": 99.9958
+          "recall_of_cactus_ge8_ultraconserved_pct": 99.996
         },
         "per_species_coverage": [
           {
@@ -1511,9 +1511,9 @@
             "cactus_unique_aligned_mb": 1006.7146,
             "cactus_unique_coverage_pct": 94.4948,
             "cactus_row_bases_with_dups": 1076441944,
-            "avian_unique_aligned_mb": 1038.2117,
-            "avian_unique_coverage_pct": 97.4512,
-            "avian_row_bases_with_dups": 1038211675
+            "avian_unique_aligned_mb": 1038.3287,
+            "avian_unique_coverage_pct": 97.4622,
+            "avian_row_bases_with_dups": 1038328719
           },
           {
             "species": "melGal5",
@@ -1521,9 +1521,9 @@
             "cactus_unique_aligned_mb": 937.2726,
             "cactus_unique_coverage_pct": 83.0666,
             "cactus_row_bases_with_dups": 944619091,
-            "avian_unique_aligned_mb": 930.7892,
-            "avian_unique_coverage_pct": 82.492,
-            "avian_row_bases_with_dups": 973565791
+            "avian_unique_aligned_mb": 929.7985,
+            "avian_unique_coverage_pct": 82.4042,
+            "avian_row_bases_with_dups": 973148967
           },
           {
             "species": "cotJap2",
@@ -1531,9 +1531,9 @@
             "cactus_unique_aligned_mb": 847.6151,
             "cactus_unique_coverage_pct": 91.3716,
             "cactus_row_bases_with_dups": 853146968,
-            "avian_unique_aligned_mb": 871.4748,
-            "avian_unique_coverage_pct": 93.9437,
-            "avian_row_bases_with_dups": 936417039
+            "avian_unique_aligned_mb": 870.6598,
+            "avian_unique_coverage_pct": 93.8558,
+            "avian_row_bases_with_dups": 936061389
           },
           {
             "species": "aquChr2",
@@ -1541,9 +1541,9 @@
             "cactus_unique_aligned_mb": 867.0132,
             "cactus_unique_coverage_pct": 72.6917,
             "cactus_row_bases_with_dups": 870910692,
-            "avian_unique_aligned_mb": 1036.5598,
-            "avian_unique_coverage_pct": 86.9068,
-            "avian_row_bases_with_dups": 1072795851
+            "avian_unique_aligned_mb": 1035.2983,
+            "avian_unique_coverage_pct": 86.801,
+            "avian_row_bases_with_dups": 1071811890
           },
           {
             "species": "falChe1",
@@ -1551,9 +1551,9 @@
             "cactus_unique_aligned_mb": 848.8919,
             "cactus_unique_coverage_pct": 72.2577,
             "cactus_row_bases_with_dups": 852663245,
-            "avian_unique_aligned_mb": 985.2201,
-            "avian_unique_coverage_pct": 83.862,
-            "avian_row_bases_with_dups": 1054755787
+            "avian_unique_aligned_mb": 983.2503,
+            "avian_unique_coverage_pct": 83.6943,
+            "avian_row_bases_with_dups": 1053495526
           },
           {
             "species": "falPer1",
@@ -1561,9 +1561,9 @@
             "cactus_unique_aligned_mb": 850.3521,
             "cactus_unique_coverage_pct": 72.5573,
             "cactus_row_bases_with_dups": 854149193,
-            "avian_unique_aligned_mb": 985.616,
-            "avian_unique_coverage_pct": 84.0988,
-            "avian_row_bases_with_dups": 1056988073
+            "avian_unique_aligned_mb": 983.5047,
+            "avian_unique_coverage_pct": 83.9187,
+            "avian_row_bases_with_dups": 1055377257
           },
           {
             "species": "ficAlb2",
@@ -1571,9 +1571,9 @@
             "cactus_unique_aligned_mb": 742.2525,
             "cactus_unique_coverage_pct": 66.3707,
             "cactus_row_bases_with_dups": 745436590,
-            "avian_unique_aligned_mb": 897.8607,
-            "avian_unique_coverage_pct": 80.2849,
-            "avian_row_bases_with_dups": 958571866
+            "avian_unique_aligned_mb": 896.6095,
+            "avian_unique_coverage_pct": 80.173,
+            "avian_row_bases_with_dups": 957869740
           },
           {
             "species": "taeGut2",
@@ -1581,9 +1581,9 @@
             "cactus_unique_aligned_mb": 837.7351,
             "cactus_unique_coverage_pct": 67.9905,
             "cactus_row_bases_with_dups": 841076716,
-            "avian_unique_aligned_mb": 881.4464,
-            "avian_unique_coverage_pct": 71.5381,
-            "avian_row_bases_with_dups": 974809160
+            "avian_unique_aligned_mb": 880.1343,
+            "avian_unique_coverage_pct": 71.4316,
+            "avian_row_bases_with_dups": 973982316
           },
           {
             "species": "geoFor1",
@@ -1591,9 +1591,9 @@
             "cactus_unique_aligned_mb": 745.7003,
             "cactus_unique_coverage_pct": 69.9996,
             "cactus_row_bases_with_dups": 749119909,
-            "avian_unique_aligned_mb": 866.6505,
-            "avian_unique_coverage_pct": 81.3533,
-            "avian_row_bases_with_dups": 957789200
+            "avian_unique_aligned_mb": 864.9179,
+            "avian_unique_coverage_pct": 81.1907,
+            "avian_row_bases_with_dups": 956396057
           },
           {
             "species": "melUnd1",
@@ -1601,160 +1601,160 @@
             "cactus_unique_aligned_mb": 785.5022,
             "cactus_unique_coverage_pct": 70.299,
             "cactus_row_bases_with_dups": 788916695,
-            "avian_unique_aligned_mb": 887.1894,
-            "avian_unique_coverage_pct": 79.3995,
-            "avian_row_bases_with_dups": 969836002
+            "avian_unique_aligned_mb": 885.8222,
+            "avian_unique_coverage_pct": 79.2772,
+            "avian_row_bases_with_dups": 968969563
           }
         ],
         "pairwise_orthology_concordance_vs_cactus": [
           {
             "target_species": "melGal5",
             "cactus_ref_mapped_mb": 936.284,
-            "avian_ref_mapped_mb": 980.8651,
-            "shared_ref_mapped_mb": 926.951,
-            "same_scaffold_concordance_pct": 99.2177,
-            "same_scaffold_and_strand_pct": 98.6454,
-            "exact_base_100bp_concordance_pct": 96.9303,
-            "exact_locus_500bp_concordance_pct": 97.5745,
-            "syntenic_locus_2kb_concordance_pct": 97.8034,
-            "syntenic_locus_10kb_concordance_pct": 97.9292,
-            "deep5_conserved_recall_pct": 99.1252,
-            "deep5_conserved_2kb_precision_pct": 98.0732
+            "avian_ref_mapped_mb": 981.3061,
+            "shared_ref_mapped_mb": 926.9704,
+            "same_scaffold_concordance_pct": 99.2094,
+            "same_scaffold_and_strand_pct": 98.6273,
+            "exact_base_100bp_concordance_pct": 96.8882,
+            "exact_locus_500bp_concordance_pct": 97.5219,
+            "syntenic_locus_2kb_concordance_pct": 97.7516,
+            "syntenic_locus_10kb_concordance_pct": 97.881,
+            "deep5_conserved_recall_pct": 99.126,
+            "deep5_conserved_2kb_precision_pct": 98.0256
           },
           {
             "target_species": "cotJap2",
             "cactus_ref_mapped_mb": 873.0419,
-            "avian_ref_mapped_mb": 951.022,
-            "shared_ref_mapped_mb": 862.6185,
-            "same_scaffold_concordance_pct": 99.6186,
-            "same_scaffold_and_strand_pct": 98.9905,
-            "exact_base_100bp_concordance_pct": 97.5344,
-            "exact_locus_500bp_concordance_pct": 98.3437,
-            "syntenic_locus_2kb_concordance_pct": 98.6261,
-            "syntenic_locus_10kb_concordance_pct": 98.8421,
-            "deep5_conserved_recall_pct": 98.9421,
-            "deep5_conserved_2kb_precision_pct": 98.9116
+            "avian_ref_mapped_mb": 951.6643,
+            "shared_ref_mapped_mb": 862.6095,
+            "same_scaffold_concordance_pct": 99.6158,
+            "same_scaffold_and_strand_pct": 98.9767,
+            "exact_base_100bp_concordance_pct": 97.5349,
+            "exact_locus_500bp_concordance_pct": 98.324,
+            "syntenic_locus_2kb_concordance_pct": 98.6061,
+            "syntenic_locus_10kb_concordance_pct": 98.8277,
+            "deep5_conserved_recall_pct": 98.941,
+            "deep5_conserved_2kb_precision_pct": 98.8958
           },
           {
             "target_species": "aquChr2",
             "cactus_ref_mapped_mb": 875.9264,
-            "avian_ref_mapped_mb": 951.1355,
-            "shared_ref_mapped_mb": 865.4313,
-            "same_scaffold_concordance_pct": 99.5918,
-            "same_scaffold_and_strand_pct": 99.3138,
-            "exact_base_100bp_concordance_pct": 93.8412,
-            "exact_locus_500bp_concordance_pct": 96.8036,
-            "syntenic_locus_2kb_concordance_pct": 98.3352,
-            "syntenic_locus_10kb_concordance_pct": 99.0336,
-            "deep5_conserved_recall_pct": 98.8135,
-            "deep5_conserved_2kb_precision_pct": 98.3582
+            "avian_ref_mapped_mb": 951.1556,
+            "shared_ref_mapped_mb": 865.296,
+            "same_scaffold_concordance_pct": 99.5903,
+            "same_scaffold_and_strand_pct": 99.3067,
+            "exact_base_100bp_concordance_pct": 93.8248,
+            "exact_locus_500bp_concordance_pct": 96.7613,
+            "syntenic_locus_2kb_concordance_pct": 98.2985,
+            "syntenic_locus_10kb_concordance_pct": 99.0149,
+            "deep5_conserved_recall_pct": 98.798,
+            "deep5_conserved_2kb_precision_pct": 98.3216
           },
           {
             "target_species": "falChe1",
             "cactus_ref_mapped_mb": 865.7197,
-            "avian_ref_mapped_mb": 954.6392,
-            "shared_ref_mapped_mb": 854.967,
-            "same_scaffold_concordance_pct": 99.2832,
-            "same_scaffold_and_strand_pct": 98.2852,
-            "exact_base_100bp_concordance_pct": 92.7619,
-            "exact_locus_500bp_concordance_pct": 95.7282,
-            "syntenic_locus_2kb_concordance_pct": 97.1862,
-            "syntenic_locus_10kb_concordance_pct": 97.9044,
-            "deep5_conserved_recall_pct": 98.7606,
-            "deep5_conserved_2kb_precision_pct": 97.1935
+            "avian_ref_mapped_mb": 954.8643,
+            "shared_ref_mapped_mb": 854.825,
+            "same_scaffold_concordance_pct": 99.2699,
+            "same_scaffold_and_strand_pct": 98.2429,
+            "exact_base_100bp_concordance_pct": 92.7017,
+            "exact_locus_500bp_concordance_pct": 95.6428,
+            "syntenic_locus_2kb_concordance_pct": 97.1073,
+            "syntenic_locus_10kb_concordance_pct": 97.8436,
+            "deep5_conserved_recall_pct": 98.7443,
+            "deep5_conserved_2kb_precision_pct": 97.1144
           },
           {
             "target_species": "falPer1",
             "cactus_ref_mapped_mb": 866.5151,
-            "avian_ref_mapped_mb": 961.081,
-            "shared_ref_mapped_mb": 857.0532,
-            "same_scaffold_concordance_pct": 99.3971,
-            "same_scaffold_and_strand_pct": 98.5134,
-            "exact_base_100bp_concordance_pct": 92.6967,
-            "exact_locus_500bp_concordance_pct": 95.6571,
-            "syntenic_locus_2kb_concordance_pct": 97.1317,
-            "syntenic_locus_10kb_concordance_pct": 98.0047,
-            "deep5_conserved_recall_pct": 98.9105,
-            "deep5_conserved_2kb_precision_pct": 97.1408
+            "avian_ref_mapped_mb": 961.0912,
+            "shared_ref_mapped_mb": 856.8984,
+            "same_scaffold_concordance_pct": 99.3899,
+            "same_scaffold_and_strand_pct": 98.4762,
+            "exact_base_100bp_concordance_pct": 92.6314,
+            "exact_locus_500bp_concordance_pct": 95.5649,
+            "syntenic_locus_2kb_concordance_pct": 97.0464,
+            "syntenic_locus_10kb_concordance_pct": 97.9476,
+            "deep5_conserved_recall_pct": 98.8925,
+            "deep5_conserved_2kb_precision_pct": 97.0553
           },
           {
             "target_species": "ficAlb2",
             "cactus_ref_mapped_mb": 785.0971,
-            "avian_ref_mapped_mb": 891.3345,
-            "shared_ref_mapped_mb": 762.5017,
-            "same_scaffold_concordance_pct": 99.4575,
-            "same_scaffold_and_strand_pct": 98.3629,
-            "exact_base_100bp_concordance_pct": 91.3948,
-            "exact_locus_500bp_concordance_pct": 95.2246,
-            "syntenic_locus_2kb_concordance_pct": 97.3934,
-            "syntenic_locus_10kb_concordance_pct": 98.0511,
-            "deep5_conserved_recall_pct": 97.1226,
-            "deep5_conserved_2kb_precision_pct": 97.395
+            "avian_ref_mapped_mb": 892.415,
+            "shared_ref_mapped_mb": 762.5548,
+            "same_scaffold_concordance_pct": 99.4527,
+            "same_scaffold_and_strand_pct": 98.3447,
+            "exact_base_100bp_concordance_pct": 91.3678,
+            "exact_locus_500bp_concordance_pct": 95.1707,
+            "syntenic_locus_2kb_concordance_pct": 97.354,
+            "syntenic_locus_10kb_concordance_pct": 98.0213,
+            "deep5_conserved_recall_pct": 97.1293,
+            "deep5_conserved_2kb_precision_pct": 97.3557
           },
           {
             "target_species": "taeGut2",
             "cactus_ref_mapped_mb": 774.9774,
-            "avian_ref_mapped_mb": 913.3655,
-            "shared_ref_mapped_mb": 757.1373,
-            "same_scaffold_concordance_pct": 98.0402,
-            "same_scaffold_and_strand_pct": 96.4119,
-            "exact_base_100bp_concordance_pct": 88.7873,
-            "exact_locus_500bp_concordance_pct": 91.8909,
-            "syntenic_locus_2kb_concordance_pct": 93.5441,
-            "syntenic_locus_10kb_concordance_pct": 95.2576,
-            "deep5_conserved_recall_pct": 97.698,
-            "deep5_conserved_2kb_precision_pct": 93.5449
+            "avian_ref_mapped_mb": 914.2552,
+            "shared_ref_mapped_mb": 757.1764,
+            "same_scaffold_concordance_pct": 98.025,
+            "same_scaffold_and_strand_pct": 96.3659,
+            "exact_base_100bp_concordance_pct": 88.7174,
+            "exact_locus_500bp_concordance_pct": 91.791,
+            "syntenic_locus_2kb_concordance_pct": 93.4518,
+            "syntenic_locus_10kb_concordance_pct": 95.1819,
+            "deep5_conserved_recall_pct": 97.7031,
+            "deep5_conserved_2kb_precision_pct": 93.4526
           },
           {
             "target_species": "geoFor1",
             "cactus_ref_mapped_mb": 783.0175,
-            "avian_ref_mapped_mb": 913.8778,
-            "shared_ref_mapped_mb": 766.2877,
-            "same_scaffold_concordance_pct": 98.7086,
-            "same_scaffold_and_strand_pct": 97.8107,
-            "exact_base_100bp_concordance_pct": 91.4499,
-            "exact_locus_500bp_concordance_pct": 94.7787,
-            "syntenic_locus_2kb_concordance_pct": 96.4132,
-            "syntenic_locus_10kb_concordance_pct": 97.3173,
-            "deep5_conserved_recall_pct": 97.8636,
-            "deep5_conserved_2kb_precision_pct": 96.4142
+            "avian_ref_mapped_mb": 914.2602,
+            "shared_ref_mapped_mb": 766.1747,
+            "same_scaffold_concordance_pct": 98.6932,
+            "same_scaffold_and_strand_pct": 97.7769,
+            "exact_base_100bp_concordance_pct": 91.4034,
+            "exact_locus_500bp_concordance_pct": 94.705,
+            "syntenic_locus_2kb_concordance_pct": 96.3501,
+            "syntenic_locus_10kb_concordance_pct": 97.2676,
+            "deep5_conserved_recall_pct": 97.8491,
+            "deep5_conserved_2kb_precision_pct": 96.3511
           },
           {
             "target_species": "melUnd1",
             "cactus_ref_mapped_mb": 813.3177,
-            "avian_ref_mapped_mb": 922.7705,
-            "shared_ref_mapped_mb": 796.258,
-            "same_scaffold_concordance_pct": 97.6085,
-            "same_scaffold_and_strand_pct": 96.9926,
-            "exact_base_100bp_concordance_pct": 90.8658,
-            "exact_locus_500bp_concordance_pct": 94.0157,
-            "syntenic_locus_2kb_concordance_pct": 95.6259,
-            "syntenic_locus_10kb_concordance_pct": 96.5146,
-            "deep5_conserved_recall_pct": 97.9166,
-            "deep5_conserved_2kb_precision_pct": 95.6485
+            "avian_ref_mapped_mb": 923.0515,
+            "shared_ref_mapped_mb": 796.1196,
+            "same_scaffold_concordance_pct": 97.5908,
+            "same_scaffold_and_strand_pct": 96.9605,
+            "exact_base_100bp_concordance_pct": 90.8244,
+            "exact_locus_500bp_concordance_pct": 93.9423,
+            "syntenic_locus_2kb_concordance_pct": 95.5575,
+            "syntenic_locus_10kb_concordance_pct": 96.4663,
+            "deep5_conserved_recall_pct": 97.8995,
+            "deep5_conserved_2kb_precision_pct": 95.5799
           }
         ],
         "overall_weighted_orthology_concordance": {
-          "total_shared_species_locus_mb": 7449.2058,
-          "same_scaffold_pct": 99.0162,
-          "same_scaffold_and_strand_pct": 98.188,
-          "exact_base_100bp_pct": 93.0696,
-          "exact_locus_500bp_pct": 95.6553,
-          "syntenic_locus_2kb_pct": 96.9617,
-          "syntenic_locus_10kb_pct": 97.6959,
-          "deep5_conserved_recall_pct": 98.3751,
-          "deep5_conserved_2kb_precision_pct": 97.0078
+          "total_shared_species_locus_mb": 7448.6247,
+          "same_scaffold_pct": 99.0068,
+          "same_scaffold_and_strand_pct": 98.1608,
+          "exact_base_100bp_pct": 93.029,
+          "exact_locus_500bp_pct": 95.59,
+          "syntenic_locus_2kb_pct": 96.9025,
+          "syntenic_locus_10kb_pct": 97.6514,
+          "deep5_conserved_recall_pct": 98.3671,
+          "deep5_conserved_2kb_precision_pct": 96.9491
         }
       },
       "maf_base_validation": {
         "checked_blocks": 3000,
-        "checked_rows": 17685,
-        "minus_strand_rows": 6882,
+        "checked_rows": 20891,
+        "minus_strand_rows": 8850,
         "coordinate_or_base_mismatches": 0,
         "sample_locus": "galGal6:chr1:18-123"
       }
     }
   },
   "cpu_gpu_bit_identical_maf": true,
-  "verified_maf_sha256": "89ef069d8a63dcf1d22f084c4ec2913522ae097c8756648048fd124ca433c3e4"
+  "verified_maf_sha256": "9197c25ad2116161d8c2d9833a07dd38e843cd337dd107d6924780ab9010b2c3"
 }

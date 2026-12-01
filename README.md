@@ -6,45 +6,45 @@
 
 ## Key Algorithmic Innovations
 
-1. **Stage 0 (`prep` / `.avian2b`) — Streaming 4-Bit Binary Genome Bundle & Multi-Grammar Single-Copy Anchors**
-   - Streams plain or gzipped assemblies (`.fa`, `.fna`, `.fa.gz`, `.fna.gz`) directly into a compact 4-bit nibble-packed binary image (`~540 MB` per `1.1 Gb` genome, loading in **< 0.4 s**).
+1. **Stage 0 (`prep` / `.avian2b`) — Streaming 4-Bit Binary Genome Bundle, 1-Bit Softmask & Zero-Copy `mmap` Anchors**
+   - Streams plain or gzipped assemblies (`.fa`, `.fa.gz`) directly into a compact 4-bit nibble-packed binary image (`~540 MB` per `1.1 Gb` genome), deferring sequence unpacking via two-phase read-only `mmap` + `MADV_DONTNEED` anchor streaming (`8.9 s` total load across 10 birds, `-38%` Peak RSS) and 1-bit `BitMaskVec` repeat bitvectors.
    - Performs parallel global `k=16` (`256 MB` table) high-copy repeat soft-masking while protecting high-GC coding exons from false masking.
    - Extracts three complementary evolutionary anchor grammars:
      - **Grammar 0 (UCE / Close Synteny)**: Canonical 42-bit `21`-mers.
      - **Grammar 1 (105-Mya Exon Codon-Wobble)**: Reflection-symmetric **22-bp Palindromic Codon-Wobble Seed** (`@11@11@11@11@11@11@11@`, 36 bits = 14 exact 1st/2nd codon bases + 8 `R/Y` wobble bases), invariant under both strand inversion and synonymous transitions.
      - **Grammar 2 (Deep CNEE / Intronic Anchor)**: Reflection-symmetric **24-bp Palindromic Transition-Tolerant Seed** (`11@11@1@@11@@11@@1@11@11`, 38 bits).
 
-2. **Stage 1 (`Sparse Synteny Graph`) — Prior-Tree-Free Clade-Medoid + Chiba-Nishizeki Strict $O(N)$ Synteny Graph (`v2.4` Knot-Unshadowed Rearrangement & Streaming Zero-Alloc)**
+2. **Stage 1 (`Sparse Synteny Graph`) — Prior-Tree-Free Clade-Medoid + Chiba-Nishizeki Strict $O(N)$ Synteny Graph (`v2.5` Knot-Unshadowed Rearrangement & Streaming Wave Eviction)**
    - Eliminates Progressive Cactus's rigid binary guide tree (which suffers severe Incomplete Lineage Sorting loss across Neoaves) without falling into $O(N^2)$ all-pairs scaling.
-   - Automatically elects $R \le 24$ high-contiguity clade medoids from bottom-8192 min-hash sketches and builds $|E_{\text{sparse}}| = O(N)$ directed synteny chains using Chiba-Nishizeki bounded-arborescence orientation (out-degree $\le 27$), 512-bucket intra-pair parallel chaining, zero-allocation streaming pillar merge (`17.7×` faster Stage 1, `-38%` Peak RSS), **Triple `AccList` same-chromosome `>12 kb` knot-gap rearrangement unshadowing** (recovering shuffled/inverted sub-scaffolds while preserving `100%` cross-chromosome paralog blocking), knot-bracketed NCBI AGP `100-N` scaffold-gap partner holes, and `33-bit` Pass 1.5 short-contig (`<= 95 kb`) rescue.
+   - Automatically elects $R \le 24$ high-contiguity clade medoids from bottom-8192 min-hash sketches and builds $|E_{\text{sparse}}| = O(N)$ directed synteny chains using Chiba-Nishizeki bounded-arborescence orientation (out-degree $\le 27$), 512-bucket intra-pair parallel chaining, 4-wave `MADV_DONTNEED` zero-copy streaming pillar merge, **Triple `AccList` same-chromosome `>12 kb` knot-gap rearrangement unshadowing**, knot-bracketed NCBI AGP `100-N` scaffold-gap partner holes, and `33-bit` Pass 1.5 multi-exon short-contig (`<= 95 kb`) rescue.
 
 3. **Stage 2 (`Homology Engine`) — Bit-Exact Deterministic Multi-GPU (`sm_86`) & AVX-512 SIMD Hybrid Engine**
-   - Routes `< 13.5%` intra-order pairs to fast Open Syncmers (`k=13`) and `>= 13.5%` inter-order twilight pairs to the **3-Template Conservation Suite** (`T1/T2` regulatory `R/Y` spaced seeds + `T3` 12-bp codon-wobble seed + `qdiag±1` micro-indel coupling + banded affine-gap X-drop extension + **monotone-tier syntenic intron-slot rescue with 14-bp 5-codon biophysical seeds & `85–92%` high-GC microchromosome exon protection**).
+   - Routes `< 13.5%` intra-order pairs to fast Open Syncmers (`k=13`) and `>= 13.5%` inter-order twilight pairs to the **3-Template Conservation Suite** (`T1/T2` regulatory `R/Y` spaced seeds + `T3` 12-bp codon-wobble seed + `qdiag±1` micro-indel coupling + banded affine-gap X-drop extension + **canonical `GT-AG` splice-junction intron splitting, outward splice-boundary snapping, and 14-bp biophysical / 10-bp splice-anchored micro-exon rescue**).
    - **100% Bit-for-Bit Deterministic Equivalence (`SHA-256` Verified)**: Multi-GPU (`48 KB` static Shared-Memory kernel using an 8-stage commutative `atomicMin` sorting network + `__syncthreads_or` early-skip) and x86-64 CPU (`16`-lane AVX-512 batch seed extraction + single-instruction `__m256i` 8-way CAM probe + AVX-512 prefix-scan X-drop/DP) produce **cryptographically byte-identical `.maf` outputs** regardless of CPU vs. GPU backend or GPU count (`1..K` GPUs).
 
-4. **Stage 3 (`Block-MSA & HAL-Free .avmsa`) — AVX-512 Vectorized Two-Tier Haplotype-Collapsed Löytynoja-Goldman MSA & Instant Reprojection**
-   - Collapses identical haplotypes losslessly and aligns intra-clade haplotypes in $O(U \cdot L)$ via backward column-map projection, followed by top-level weighted `ProfCol` anti-ILS UPGMA and two-pass leave-one-cluster-out iterative refinement ($O(1)$ wrt $N$), accelerated `4×` via 16-lane AVX-512 Kogge-Stone max-plus scans and exact `M32` division-free Sum-of-Pairs scoring.
+4. **Stage 3 (`Block-MSA & HAL-Free .avmsa`) — Chunked Streaming AVX-512 Two-Tier Haplotype-Collapsed Löytynoja-Goldman MSA & Instant Reprojection**
+   - Collapses identical haplotypes losslessly and aligns intra-clade haplotypes in $O(U \cdot L)$ via backward column-map projection, followed by top-level weighted `ProfCol` anti-ILS UPGMA and two-pass leave-one-cluster-out iterative refinement ($O(1)$ wrt $N$), accelerated via 16-lane AVX-512 Kogge-Stone max-plus scans (`±76 bp` wide band + interior relay endpoint snapping) and **8,192-block parallel chunked streaming MAF export** (`2.5×` faster export, `-58 GB` RAM).
    - Emits standard UCSC `MAF` + a binary `.avmsa` coordinate index supporting **`< 1 ms` random-access locus slicing** (`neo_wga query`), **arbitrary target-reference whole-genome reprojection** (`neo_wga reproject --ref`), and **instant pairwise / all-to-all MAF export** (`neo_wga reproject --pair / --all-pairs`) with **zero HDF5 HAL dependency**.
 
 ---
 
 ## Headline Benchmark vs. Progressive Cactus v4.0.0 (`10` Real Avian Genomes, `11.19 Gb`)
 
-Both `NeoWGA v2.4` backends (`72C AVX-512 CPU` and `3× RTX A6000`) produce **100% byte-for-byte identical `.maf` outputs** (`SHA-256: 89ef069d8a63dcf1d22f084c4ec2913522ae097c8756648048fd124ca433c3e4` across `17.53 GB` / `15,821,337` blocks, `0` external aligner/LASTZ dependencies):
+Both `NeoWGA v2.5` backends (`72C AVX-512 CPU` and `3× RTX A6000`) produce **100% byte-for-byte identical `.maf` outputs** (`SHA-256: 9197c25ad2116161d8c2d9833a07dd38e843cd337dd107d6924780ab9010b2c3` across `17.82 GB` / `16,665,482` blocks, `0` external aligner/LASTZ dependencies):
 
-| Metric (`11,194,017,386 bp`, `297,850` scaffolds) | `Progressive Cactus v4.0.0` (`72C`) | **`NeoWGA v2.4` (`72C AVX-512 CPU`)** | **`NeoWGA v2.4` (`3× RTX A6000`)** |
+| Metric (`11,194,017,386 bp`, `297,850` scaffolds) | `Progressive Cactus v4.0.0` (`72C`) | **`NeoWGA v2.5` (`72C AVX-512 CPU`)** | **`NeoWGA v2.5` (`3× RTX A6000`)** |
 | :--- | :---: | :---: | :---: |
-| **Core WGA+MSA Wall Time** | `17.31 h` (`62,308 s`) | **`13.53 min` (`812 s`, `76.7×` faster)** | **`12.85 min` (`771 s`, `80.8×` faster)** |
-| **Warm End-to-End (incl. Load + Export)** | `17.31 h` (`62,308 s`) | **`15.42 min` (`925 s`)** | **`14.69 min` (`882 s`)** |
-| **Peak RSS Memory** | — | **`101.25 GB`** | **`101.42 GB`** |
-| **Output `.maf` `SHA-256` Equivalence** | — | **`89ef069d...` (100% Bit-Identical)** | **`89ef069d...` (100% Bit-Identical)** |
-| **Total Unique Aligned Genome** | `8,469.05 Mb` (`75.66%`) | **`9,381.02 Mb` (`83.80%`)** | **`9,381.02 Mb` (`83.80%`)** |
+| **Core WGA+MSA Wall Time** | `17.31 h` (`62,308 s`) | **`14.03 min` (`842 s`, `74.0×` faster)** | **`13.41 min` (`805 s`, `77.4×` faster)** |
+| **Warm End-to-End (incl. Load + Export)** | `17.31 h` (`62,308 s`) | **`14.74 min` (`885 s`, `70.4×` faster)** | **`14.12 min` (`847 s`, `73.5×` faster)** |
+| **Peak RSS Memory** | — | **`63.34 GB` (`-38%` vs `v2.4`)** | **`62.98 GB` (`-38%` vs `v2.4`)** |
+| **Output `.maf` `SHA-256` Equivalence** | — | **`9197c25a...` (100% Bit-Identical)** | **`9197c25a...` (100% Bit-Identical)** |
+| **Total Unique Aligned Genome** | `8,469.05 Mb` (`75.66%`) | **`9,368.32 Mb` (`83.69%`)** | **`9,368.32 Mb` (`83.69%`)** |
 | **NCBI RefSeq `1-to-1` CDS Ortholog Precision** | `99.24%` | **`99.78%` (`9/9` species win)** | **`99.78%` (`9/9` species win)** |
-| **Paralog Gene FDR (Lower = Better)** | `0.757%` | **`0.219%` (`3.46×` lower)** | **`0.219%` (`3.46×` lower)** |
-| **Strict `1-to-1` Orthologous Genes (`101,423`)** | `95.89%` (`97,256`) | **`95.70%` (`97,065`)** | **`95.70%` (`97,065`)** |
-| **High-GC Microchromosome CDS Recall** | `82.28%` | **`81.66%`** | **`81.66%`** |
-| **UCSC 77-Vertebrate CNE / `UCNE700` Recall** | `93.20%` / `96.39%` | **`93.58%` / `96.70%` (`9/9` species win)** | **`93.58%` / `96.70%` (`9/9` species win)** |
-| **In-Frame Codon Phase Accuracy** | `99.69%` | **`99.53%`** | **`99.53%`** |
+| **Paralog Gene FDR (Lower = Better)** | `0.757%` | **`0.217%` (`3.49×` lower)** | **`0.217%` (`3.49×` lower)** |
+| **Strict `1-to-1` Orthologous Genes (`101,423`)** | `95.89%` (`97,256`) | **`95.72%` (`97,085`)** | **`95.72%` (`97,085`)** |
+| **High-GC Microchromosome / All CDS Recall** | `82.28%` / `90.62%` | **`81.79%` / `89.77%`** | **`81.79%` / `89.77%`** |
+| **UCSC 77-Vertebrate CNE / `UCNE700` Recall** | `93.20%` / `96.39%` | **`93.59%` / `96.69%` (`9/9` species win)** | **`93.59%` / `96.69%` (`9/9` species win)** |
+| **In-Frame Codon Phase Accuracy** | `99.69%` | **`99.59%`** | **`99.59%`** |
 
 ---
 

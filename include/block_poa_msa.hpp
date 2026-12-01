@@ -24,6 +24,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace avian {
 
@@ -69,7 +72,7 @@ inline std::vector<EditOp> banded_global_affine_nw(
     }
 
     int diff = std::abs(static_cast<int>(len_q) - static_cast<int>(len_h));
-    int bw = std::max(38, diff + 26);
+    int bw = std::max(76, diff + 48);
     if (static_cast<size_t>(len_h + 1) * static_cast<size_t>(2 * bw + 3) > 8000000ull) {
         bw = std::max(diff + 4, static_cast<int>(4000000ull / (len_h + 1)));
     }
@@ -1787,7 +1790,7 @@ inline void build_maf_blocks_for_synteny_unit(
         auto snap_glocal_endpoint = [&](uint32_t h_probe_s, uint32_t h_probe_e, uint32_t o_est, bool return_left_start) -> uint32_t {
             uint32_t lp = (h_probe_e > h_probe_s) ? (h_probe_e - h_probe_s) : 0u;
             if (lp < 18u || tot_b < 24u) return o_est;
-            constexpr uint32_t SLACK = 48u;
+            constexpr uint32_t SLACK = 112u;
             uint32_t q0 = 0u, q1 = tot_b;
             if (return_left_start) {
                 q0 = (o_est > SLACK) ? (o_est - SLACK) : 0u;
@@ -1798,12 +1801,12 @@ inline void build_maf_blocks_for_synteny_unit(
                 q1 = std::min<uint32_t>(tot_b, o_est + SLACK);
             }
             uint32_t mp = (q1 > q0) ? (q1 - q0) : 0u;
-            if (mp < 18u || mp > 320u) return o_est;
+            if (mp < 18u || mp > 480u) return o_est;
 
             constexpr int32_t NEG_S = -100000000;
             const int32_t go_s = 295, ge_s = 21;
-            int32_t H_p[324], H_c[324], E_c[324];
-            uint16_t sj_p[324], sj_c[324];
+            int32_t H_p[484], H_c[484], E_c[484];
+            uint16_t sj_p[484], sj_c[484];
             for (uint32_t j = 0; j <= mp; ++j) {
                 int dist_est = std::abs(static_cast<int>(q0 + j) - static_cast<int>(o_est));
                 H_p[j] = return_left_start ? (-dist_est * 3) : 0;
@@ -1915,6 +1918,11 @@ inline void build_maf_blocks_for_synteny_unit(
             uint32_t th = last_tile ? rem_h : TILE_H;
             uint32_t step_h = last_tile ? rem_h : (TILE_H - LOOKAHEAD);
             uint32_t next_o_est = last_tile ? o_end : std::clamp(approx_o(ts.hsa + cur_h + th), cur_o, o_end);
+            if (!last_tile && s.source_mode == 3) {
+                uint32_t pe_h = ts.hsa + cur_h + th;
+                uint32_t ps_h = (pe_h > ts.hsa + 80u) ? (pe_h - 80u) : ts.hsa;
+                next_o_est = std::clamp(snap_glocal_endpoint(ps_h, pe_h, next_o_est, false), cur_o, o_end);
+            }
             uint32_t tq = (next_o_est > cur_o) ? (next_o_est - cur_o) : 0u;
 
             if (tq == 0 || tq > th * 3u + 240u) {
@@ -2390,6 +2398,325 @@ inline MultiGenomeStats export_maf_and_avmsa_archive(
     st.avmsa_index_bytes = static_cast<uint64_t>(idx_out.tellp());
     idx_out.close();
 
+    return st;
+}
+
+// Streaming Chunked Parallel Stage-3 MSA + MAF/.avmsa Exporter:
+// Eliminates the ~58 GB `maf_batches` full-genome string spike (< 0.8 GB active buffer!),
+// parallelizes MAF text formatting across all OpenMP threads, and preserves 100% bit-identical `.maf` SHA-256!
+inline MultiGenomeStats stream_build_and_export_maf_avmsa(
+    const std::string& out_maf_path,
+    const std::string& out_avmsa_path,
+    std::vector<Genome>& genomes,
+    const std::vector<MultiSyntenyBlock>& syn_blocks,
+    std::vector<BlockAlignedEdges>& block_edges,
+    bool legacy_on2,
+    double& out_msa_sec,
+    double& out_export_sec
+) {
+    out_msa_sec = 0.0;
+    out_export_sec = 0.0;
+    const size_t N = genomes.size();
+
+    // Softmask bitvectors are never read in Stage 3 — release them upfront!
+    for (auto& g : genomes) {
+        for (auto& c : g.contigs) {
+            c.softmask.free_memory();
+            c.rc_mask.free_memory();
+        }
+    }
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
+#endif
+
+    MultiGenomeStats st;
+    st.num_species = N;
+    st.species_aligned_bp.assign(N, 0);
+    st.species_aligned_pct.assign(N, 0.0);
+    st.depth_spectrum_bp.assign(N + 1, 0);
+
+    std::ofstream maf_out(out_maf_path, std::ios::binary);
+    if (!maf_out) throw std::runtime_error("Cannot open MAF output: " + out_maf_path);
+    std::vector<char> file_io_buf(8 * 1024 * 1024);
+    maf_out.rdbuf()->pubsetbuf(file_io_buf.data(), static_cast<std::streamsize>(file_io_buf.size()));
+
+    std::string hdr = "##maf version=1 scoring=NeoWGA_Cactus_HoxD55\n# NeoWGA Prior-Tree-Free Conservation-Aware Multi-Genome Aligner\n\n";
+    maf_out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+    uint64_t cur_offset = hdr.size();
+
+    std::vector<AvmsaIndexEntry> idx_entries;
+    std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> sp_ctg_ivs(N);
+    std::vector<std::vector<size_t>> sp_ctg_next_cap(N);
+    for (size_t s = 0; s < N; ++s) {
+        sp_ctg_ivs[s].resize(genomes[s].contigs.size());
+        sp_ctg_next_cap[s].assign(genomes[s].contigs.size(), 65536u);
+    }
+    std::vector<std::vector<std::tuple<uint32_t, uint32_t, uint16_t>>> ref_depth_ivs(genomes[0].contigs.size());
+
+    auto compact_ivs = [](std::vector<std::pair<uint32_t, uint32_t>>& ivs) {
+        if (ivs.size() <= 1) return;
+        std::sort(ivs.begin(), ivs.end());
+        size_t w = 0;
+        for (size_t i = 1; i < ivs.size(); ++i) {
+            if (ivs[i].first <= ivs[w].second) {
+                ivs[w].second = std::max(ivs[w].second, ivs[i].second);
+            } else {
+                ivs[++w] = ivs[i];
+            }
+        }
+        ivs.resize(w + 1);
+    };
+
+    struct ChunkStats {
+        size_t maf_blocks = 0;
+        uint64_t aln_cols = 0;
+        uint64_t cons_cols = 0;
+        size_t uce_cnt = 0;
+        uint64_t uce_bp = 0;
+    };
+
+    constexpr size_t CHUNK_BLKS = 8192;
+    std::vector<std::string> chunk_maf_text;
+    std::vector<std::vector<AvmsaIndexEntry>> chunk_rel_idx;
+    std::vector<ChunkStats> chunk_st;
+
+    const size_t total_units = syn_blocks.size();
+    for (size_t c_beg = 0; c_beg < total_units; c_beg += CHUNK_BLKS) {
+        const size_t c_len = std::min(CHUNK_BLKS, total_units - c_beg);
+        chunk_maf_text.assign(c_len, std::string());
+        chunk_rel_idx.assign(c_len, std::vector<AvmsaIndexEntry>());
+        chunk_st.assign(c_len, ChunkStats{});
+
+        auto tm0 = std::chrono::steady_clock::now();
+        #pragma omp parallel
+        {
+            std::vector<MafBlockRecord> local_recs;
+            std::string block_buf;
+            block_buf.reserve(32768);
+
+            #pragma omp for schedule(dynamic, 1)
+            for (size_t k = 0; k < c_len; ++k) {
+                const size_t b = c_beg + k;
+                local_recs.clear();
+                build_maf_blocks_for_synteny_unit(genomes, syn_blocks[b], block_edges[b], local_recs, legacy_on2);
+                std::vector<AlignSegment>().swap(block_edges[b].hub_to_member_segs);
+                if (local_recs.empty()) continue;
+
+                std::string& out_txt = chunk_maf_text[k];
+                auto& rel_idx = chunk_rel_idx[k];
+                ChunkStats cst;
+                uint64_t rel_off = 0;
+
+                size_t est_bytes = 0, est_rows = 0;
+                for (const auto& rec : local_recs) {
+                    if (rec.rows.size() < 2) continue;
+                    est_rows += rec.rows.size();
+                    est_bytes += 24 + rec.rows.size() * (48 + rec.n_cols);
+                }
+                out_txt.reserve(est_bytes);
+                rel_idx.reserve(est_rows);
+
+                for (const auto& rec : local_recs) {
+                    if (rec.rows.size() < 2) continue;
+                    ++cst.maf_blocks;
+                    cst.aln_cols += rec.n_cols;
+                    cst.cons_cols += rec.conserved_cols;
+
+                    size_t k_way = rec.rows.size();
+                    if (rec.n_cols >= 50 && k_way * 10 >= N * 7 && rec.conserved_cols * 100 >= rec.n_cols * 82) {
+                        ++cst.uce_cnt;
+                        cst.uce_bp += rec.rows[0].fwd_end - rec.rows[0].fwd_start;
+                    }
+
+                    block_buf.clear();
+                    block_buf += "a score=" + std::to_string(rec.score) + "\n";
+                    for (const auto& r : rec.rows) {
+                        uint32_t sz = r.fwd_end - r.fwd_start;
+                        uint32_t maf_start = (r.strand == '+') ? r.fwd_start : (r.src_size - r.fwd_end);
+                        block_buf += "s ";
+                        block_buf += genomes[r.sp].name;
+                        block_buf.push_back('.');
+                        block_buf += genomes[r.sp].contigs[r.ctg].name;
+                        block_buf.push_back('\t');
+                        block_buf += std::to_string(maf_start);
+                        block_buf.push_back('\t');
+                        block_buf += std::to_string(sz);
+                        block_buf.push_back('\t');
+                        block_buf.push_back(r.strand);
+                        block_buf.push_back('\t');
+                        block_buf += std::to_string(r.src_size);
+                        block_buf.push_back('\t');
+                        block_buf += r.gapped_seq;
+                        block_buf.push_back('\n');
+                    }
+                    block_buf.push_back('\n');
+
+                    uint32_t b_len = static_cast<uint32_t>(block_buf.size());
+                    out_txt.append(block_buf.data(), b_len);
+
+                    for (const auto& r : rec.rows) {
+                        rel_idx.push_back(AvmsaIndexEntry{
+                            static_cast<uint16_t>(r.sp),
+                            static_cast<uint16_t>(k_way),
+                            static_cast<uint32_t>(r.ctg),
+                            r.fwd_start,
+                            r.fwd_end,
+                            rel_off,
+                            b_len,
+                            rec.n_cols
+                        });
+                    }
+                    rel_off += b_len;
+                }
+                chunk_st[k] = cst;
+            }
+        }
+        auto tm1 = std::chrono::steady_clock::now();
+        out_msa_sec += std::chrono::duration<double>(tm1 - tm0).count();
+
+        auto te0 = std::chrono::steady_clock::now();
+        if (c_beg == 0 && total_units > CHUNK_BLKS) {
+            size_t chunk_rows = 0;
+            for (const auto& v : chunk_rel_idx) chunk_rows += v.size();
+            size_t est_tot_rows = (chunk_rows * total_units) / std::max<size_t>(1, c_len);
+            idx_entries.reserve(std::min<size_t>(est_tot_rows + (est_tot_rows >> 3), 140000000ULL));
+        }
+
+        for (size_t k = 0; k < c_len; ++k) {
+            const auto& txt = chunk_maf_text[k];
+            if (txt.empty()) continue;
+            const auto& cst = chunk_st[k];
+            st.total_maf_blocks += cst.maf_blocks;
+            st.total_alignment_columns += cst.aln_cols;
+            st.conserved_columns += cst.cons_cols;
+            st.ultraconserved_elements_count += cst.uce_cnt;
+            st.ultraconserved_elements_bp += cst.uce_bp;
+
+            maf_out.write(txt.data(), static_cast<std::streamsize>(txt.size()));
+            uint64_t base_off = cur_offset;
+            cur_offset += txt.size();
+
+            for (auto ie : chunk_rel_idx[k]) {
+                ie.maf_byte_offset += base_off;
+                auto& sivs = sp_ctg_ivs[ie.sp][ie.ctg];
+                sivs.push_back({ie.fwd_start, ie.fwd_end});
+                if (sivs.size() >= sp_ctg_next_cap[ie.sp][ie.ctg]) {
+                    compact_ivs(sivs);
+                    sp_ctg_next_cap[ie.sp][ie.ctg] = std::max<size_t>(65536u, sivs.size() * 2u);
+                }
+                if (ie.sp == 0) {
+                    ref_depth_ivs[ie.ctg].push_back({ie.fwd_start, ie.fwd_end, ie.n_species});
+                }
+                idx_entries.push_back(ie);
+            }
+            std::string().swap(chunk_maf_text[k]);
+            std::vector<AvmsaIndexEntry>().swap(chunk_rel_idx[k]);
+        }
+        auto te1 = std::chrono::steady_clock::now();
+        out_export_sec += std::chrono::duration<double>(te1 - te0).count();
+    }
+
+    auto te_fin0 = std::chrono::steady_clock::now();
+    maf_out.close();
+    st.maf_file_bytes = cur_offset;
+    std::vector<std::string>().swap(chunk_maf_text);
+    std::vector<std::vector<AvmsaIndexEntry>>().swap(chunk_rel_idx);
+
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t s = 0; s < N; ++s) {
+        uint64_t cov = 0;
+        for (auto& ivs : sp_ctg_ivs[s]) {
+            if (ivs.empty()) continue;
+            std::sort(ivs.begin(), ivs.end());
+            uint32_t cs = ivs[0].first, ce = ivs[0].second;
+            for (size_t i = 1; i < ivs.size(); ++i) {
+                if (ivs[i].first <= ce) ce = std::max(ce, ivs[i].second);
+                else { cov += (ce - cs); cs = ivs[i].first; ce = ivs[i].second; }
+            }
+            cov += (ce - cs);
+            std::vector<std::pair<uint32_t, uint32_t>>().swap(ivs);
+        }
+        st.species_aligned_bp[s] = cov;
+        st.species_aligned_pct[s] = genomes[s].total_bp > 0
+            ? (100.0 * static_cast<double>(cov) / static_cast<double>(genomes[s].total_bp))
+            : 0.0;
+    }
+    std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>>().swap(sp_ctg_ivs);
+
+    std::vector<uint64_t> exact_depth_bp(N + 1, 0);
+    for (auto& vec : ref_depth_ivs) {
+        if (vec.empty()) continue;
+        std::vector<uint32_t> coords;
+        coords.reserve(vec.size() * 2);
+        for (const auto& [u, v, d] : vec) {
+            if (v > u) { coords.push_back(u); coords.push_back(v); }
+        }
+        if (coords.empty()) { std::vector<std::tuple<uint32_t, uint32_t, uint16_t>>().swap(vec); continue; }
+        std::sort(coords.begin(), coords.end());
+        coords.erase(std::unique(coords.begin(), coords.end()), coords.end());
+        std::sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
+            return std::get<0>(a) < std::get<0>(b);
+        });
+        std::priority_queue<std::pair<uint16_t, uint32_t>> pq;
+        size_t iv_i = 0;
+        for (size_t ci = 0; ci + 1 < coords.size(); ++ci) {
+            uint32_t a = coords[ci], b = coords[ci + 1];
+            while (iv_i < vec.size() && std::get<0>(vec[iv_i]) <= a) {
+                if (std::get<1>(vec[iv_i]) > a) {
+                    pq.push({std::get<2>(vec[iv_i]), std::get<1>(vec[iv_i])});
+                }
+                ++iv_i;
+            }
+            while (!pq.empty() && pq.top().second <= a) pq.pop();
+            if (!pq.empty()) {
+                size_t kd = std::min<size_t>(N, pq.top().first);
+                exact_depth_bp[kd] += (b - a);
+            }
+        }
+        std::vector<std::tuple<uint32_t, uint32_t, uint16_t>>().swap(vec);
+    }
+    std::vector<std::vector<std::tuple<uint32_t, uint32_t, uint16_t>>>().swap(ref_depth_ivs);
+
+    uint64_t running_depth = 0;
+    for (size_t k = N; k >= 2; --k) {
+        running_depth += exact_depth_bp[k];
+        st.depth_spectrum_bp[k] = running_depth;
+    }
+    st.depth_spectrum_bp[1] = genomes[0].total_bp;
+
+    std::sort(idx_entries.begin(), idx_entries.end(), [](const AvmsaIndexEntry& a, const AvmsaIndexEntry& b) {
+        return std::tie(a.sp, a.ctg, a.fwd_start, a.fwd_end, a.maf_byte_offset) <
+               std::tie(a.sp, b.ctg, b.fwd_start, b.fwd_end, b.maf_byte_offset);
+    });
+
+    std::ofstream idx_out(out_avmsa_path, std::ios::binary);
+    if (!idx_out) throw std::runtime_error("Cannot open .avmsa index output: " + out_avmsa_path);
+    const char magic[8] = {'A', 'V', 'M', 'S', 'A', 'I', 'D', 'X'};
+    idx_out.write(magic, 8);
+    auto write_u64 = [&](uint64_t v) { idx_out.write(reinterpret_cast<const char*>(&v), sizeof(v)); };
+    auto write_str = [&](const std::string& str) {
+        uint64_t l = str.size();
+        write_u64(l);
+        if (l > 0) idx_out.write(str.data(), static_cast<std::streamsize>(l));
+    };
+
+    write_str(out_maf_path);
+    write_u64(N);
+    for (size_t s = 0; s < N; ++s) {
+        write_str(genomes[s].name);
+        write_u64(genomes[s].contigs.size());
+        for (const auto& c : genomes[s].contigs) write_str(c.name);
+    }
+    write_u64(idx_entries.size());
+    if (!idx_entries.empty()) {
+        idx_out.write(reinterpret_cast<const char*>(idx_entries.data()),
+                      static_cast<std::streamsize>(idx_entries.size() * sizeof(AvmsaIndexEntry)));
+    }
+    st.avmsa_index_bytes = static_cast<uint64_t>(idx_out.tellp());
+    idx_out.close();
+
+    auto te_fin1 = std::chrono::steady_clock::now();
+    out_export_sec += std::chrono::duration<double>(te_fin1 - te_fin0).count();
     return st;
 }
 

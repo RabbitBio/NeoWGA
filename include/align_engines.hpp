@@ -823,6 +823,39 @@ inline void bar_extend_terminal_flanks(
     }
 }
 
+// Intrinsic splice-site helpers on 2-bit DNA (`0=A, 1=C, 2=G, 3=T`)
+inline int conserved_left_splice_bonus(const uint8_t* pa, uint32_t sa, const uint8_t* pb, uint32_t ob_s, int cognate_dir = 0) {
+    if (sa < 2u || ob_s < 2u) return 0;
+    uint8_t a0 = pa[sa - 2u], a1 = pa[sa - 1u];
+    uint8_t b0 = pb[ob_s - 2u], b1 = pb[ob_s - 1u];
+    // Forward transcript 3' acceptor: `AG|` in both A & B
+    if (a0 == 0u && a1 == 2u && b0 == 0u && b1 == 2u) {
+        return (cognate_dir == 1) ? 190 : 140;
+    }
+    // Reverse transcript 5' donor: `AC|` (RC of GT) or `GC|` (RC of GC) in both A & B
+    if (a1 == 1u && b1 == 1u && (a0 == 0u || a0 == 2u) && (b0 == 0u || b0 == 2u)) {
+        int base = (a0 == 0u && b0 == 0u) ? 145 : 105;
+        return (cognate_dir == -1) ? (base + 45) : base;
+    }
+    return 0;
+}
+
+inline int conserved_right_splice_bonus(const uint8_t* pa, uint32_t ea, uint32_t len_a, const uint8_t* pb, uint32_t ob_e, uint32_t len_b, int cognate_dir = 0) {
+    if (ea + 2u > len_a || ob_e + 2u > len_b) return 0;
+    uint8_t a0 = pa[ea], a1 = pa[ea + 1u];
+    uint8_t b0 = pb[ob_e], b1 = pb[ob_e + 1u];
+    // Forward transcript 5' donor: `|GT` or `|GC` in both A & B
+    if (a0 == 2u && b0 == 2u && (a1 == 3u || a1 == 1u) && (b1 == 3u || b1 == 1u)) {
+        int base = (a1 == 3u && b1 == 3u) ? 145 : 105;
+        return (cognate_dir == 1) ? (base + 45) : base;
+    }
+    // Reverse transcript 3' acceptor: `|CT` (RC of AG) in both A & B
+    if (a0 == 1u && a1 == 3u && b0 == 1u && b1 == 3u) {
+        return (cognate_dir == -1) ? 190 : 140;
+    }
+    return 0;
+}
+
 inline void chain_hsps_to_segments(
     std::vector<RawHSP>& hsps,
     const uint8_t* seq_a,
@@ -1051,11 +1084,12 @@ inline void chain_hsps_to_segments(
         seg.source_mode = source_mode;
 
         build_tracepoints_and_bridge(sub, seq_a, seq_b, high_gc, seg);
-        uint32_t min_seg_l = (source_mode == 2) ? 21u : 26u;
-        int32_t  min_seg_s = (source_mode == 2) ? 820 : 850;
+        uint32_t min_seg_l = (source_mode == 2) ? 13u : 26u;
+        int32_t  min_seg_s = (source_mode == 2) ? 740 : 850;
         if (seg.aln_len < min_seg_l || seg.score < min_seg_s) return;
         if (seg.matches * 100u >= seg.aln_len * 60u) {
-            seg.score = std::max(seg.score, std::min<int32_t>(seg.score + 1200, parent_chain_score));
+            int32_t boost = (source_mode <= 1) ? 2200 : 1200;
+            seg.score = std::max(seg.score, std::min<int32_t>(seg.score + boost, parent_chain_score));
         }
 
         uint32_t spn_a = seg.end_a - seg.start_a;
@@ -1095,11 +1129,51 @@ inline void chain_hsps_to_segments(
             if (!sub.empty()) {
                 int32_t ga = static_cast<int32_t>(h.sa) - static_cast<int32_t>(sub.back().ea);
                 int32_t gb = static_cast<int32_t>(h.sb) - static_cast<int32_t>(sub.back().eb);
-                // Split only across large >= 450 bp scaffold gaps so 100-bp Hi-C/mate-pair spacers keep flanking CNEs intact!
+                // Split across large >= 450 bp scaffold N-gaps OR unconserved >= 160 bp introns (< 44% base identity),
+                // preventing Stage-3 banded NW from dragging exons onto intronic indels (`intron_same_gene`) and
+                // exposing internal cassette exons with asymmetric intron indels to Pass-2B slot rescue!
                 bool crosses_ngap =
                     (ga >= 450 && has_assembly_n_gap(seq_a, sub.back().ea, h.sa, 450u)) ||
                     (gb >= 450 && has_assembly_n_gap(seq_b, sub.back().eb, h.sb, 450u));
-                if (crosses_ngap || ga > 1100 || gb > 1100 || std::abs(ga - gb) > 56) {
+                bool unconserved_intron = false;
+                if (!crosses_ngap && ga >= 75 && gb >= 75 && ga <= 1100 && gb <= 1100 && std::abs(ga - gb) <= 56) {
+                    uint32_t lim_a = (win_len_a > 0) ? win_len_a : h.ea;
+                    bool has_l_sp = false, has_r_sp = false;
+                    for (uint32_t d = 0; d <= 6u; ++d) {
+                        if (sub.back().ea + d + 2u <= lim_a && sub.back().eb + d + 2u <= win_len_b) {
+                            if (conserved_right_splice_bonus(seq_a, sub.back().ea + d, lim_a, seq_b, sub.back().eb + d, win_len_b) > 0) {
+                                has_l_sp = true;
+                            }
+                        }
+                        if (h.sa >= d + 2u && h.sb >= d + 2u) {
+                            if (conserved_left_splice_bonus(seq_a, h.sa - d, seq_b, h.sb - d) > 0) {
+                                has_r_sp = true;
+                            }
+                        }
+                    }
+                    uint32_t sh_len = static_cast<uint32_t>(std::min(ga, gb));
+                    uint32_t half_l = std::max(1u, sh_len / 2u);
+                    uint32_t sp_prev = std::max(1u, sub.back().ea - sub.back().sa);
+                    uint32_t sp_next = std::max(1u, h.ea - h.sa);
+                    uint32_t flank_id = std::min(sub.back().matches * 100u / sp_prev, h.matches * 100u / sp_next);
+                    bool check_step = (!has_l_sp && !has_r_sp && ga >= 155 && gb >= 155 &&
+                                       std::abs(ga - gb) >= 8 && flank_id >= 72u);
+                    if (has_l_sp || has_r_sp || check_step) {
+                        uint32_t gm_l = 0, gm_r = 0;
+                        score_ungapped_hoxd55(seq_a + sub.back().ea, seq_b + sub.back().eb, half_l, high_gc, gm_l);
+                        score_ungapped_hoxd55(seq_a + h.sa - half_l, seq_b + h.sb - half_l, half_l, high_gc, gm_r);
+                        uint32_t gap_id = (gm_l + gm_r) * 100u / (2u * half_l);
+                        if (has_l_sp || has_r_sp) {
+                            uint32_t id_thresh = (has_l_sp && has_r_sp) ? 52u : 43u;
+                            if (((has_l_sp && has_r_sp) || (ga >= 140 && gb >= 140)) && gap_id < id_thresh) {
+                                unconserved_intron = true;
+                            }
+                        } else if (gap_id < 41u && flank_id >= gap_id + 32u) {
+                            unconserved_intron = true;
+                        }
+                    }
+                }
+                if (crosses_ngap || unconserved_intron || ga > 1100 || gb > 1100 || std::abs(ga - gb) > 56) {
                     emit_subchain(sub, top_sc);
                     sub.clear();
                 }
@@ -1250,10 +1324,14 @@ inline void align_window_close(
     uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
 
     const uint8_t* ptr_a = ca.seq2b.data() + sa;
-    const uint8_t* msk_a = ca.softmask.data() + sa;
     uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
     const uint8_t* ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
-    const uint8_t* msk_b = (strand == '+') ? (cb.softmask.data() + sb) : (cb.rc_mask.data() + rc_off);
+    thread_local std::vector<uint8_t> tls_close_ma, tls_close_mb;
+    ca.softmask.unpack_to(sa, len_a, tls_close_ma);
+    if (strand == '+') cb.softmask.unpack_to(sb, len_b, tls_close_mb);
+    else               cb.rc_mask.unpack_to(rc_off, len_b, tls_close_mb);
+    const uint8_t* msk_a = tls_close_ma.data();
+    const uint8_t* msk_b = tls_close_mb.data();
     bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
 
     auto& sht = tls_seed_hash();
@@ -1418,10 +1496,14 @@ inline void align_window_distant(
     uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
 
     const uint8_t* ptr_a = ca.seq2b.data() + sa;
-    const uint8_t* msk_a = ca.softmask.data() + sa;
     uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
     const uint8_t* ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
-    const uint8_t* msk_b = (strand == '+') ? (cb.softmask.data() + sb) : (cb.rc_mask.data() + rc_off);
+    thread_local std::vector<uint8_t> tls_close_ma, tls_close_mb;
+    ca.softmask.unpack_to(sa, len_a, tls_close_ma);
+    if (strand == '+') cb.softmask.unpack_to(sb, len_b, tls_close_mb);
+    else               cb.rc_mask.unpack_to(rc_off, len_b, tls_close_mb);
+    const uint8_t* msk_a = tls_close_ma.data();
+    const uint8_t* msk_b = tls_close_mb.data();
     bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
 
     // If Idea 2 and the entire synteny micro-box itself is already <= 4,800 bp on the expected strand,
@@ -1583,16 +1665,52 @@ inline bool seed_codon_biophys14(const uint8_t* s, uint32_t p, uint32_t n, uint3
     return true;
 }
 
+// Splice-junction-anchored 10-bp micro-exon seed (`AG|[10bp]` / `AC|[10bp]` or `[10bp]|GT` / `[10bp]|CT`):
+// Fires ONLY immediately inside canonical eukaryotic 3'/5' splice dinucleotides (`A=0, C=1, G=2, T=3`),
+// encoding 2-bit splice-role + 7 exact bases (14b) + 3 RY wobble bases (3b) = 19..20 bits!
+inline int seed_splice_micro10(const uint8_t* s, uint32_t p, uint32_t n, uint32_t out_keys[2]) {
+    if (p + 10 > n) return 0;
+    for (int i = 0; i < 10; ++i) { if (s[p + i] >= 4u) return 0; }
+    uint32_t core = 0;
+    static const int ex[7] = {0, 1, 3, 4, 6, 7, 9};
+    static const int ry[3] = {2, 5, 8};
+    for (int i = 0; i < 7; ++i) core = (core << 2) | s[p + ex[i]];
+    for (int i = 0; i < 3; ++i) core = (core << 1) | twobit_to_ry(s[p + ry[i]]); // 17 bits
+
+    int nk = 0;
+    if (p >= 2u) {
+        uint8_t l0 = s[p - 2u], l1 = s[p - 1u];
+        if (l0 == 0u && l1 == 2u) { // `AG|` (+ acceptor)
+            out_keys[nk++] = (5u << 21) | (0u << 17) | core;
+        } else if (l0 == 0u && l1 == 1u) { // `AC|` (- donor, RC of GT)
+            out_keys[nk++] = (5u << 21) | (1u << 17) | core;
+        }
+    }
+    if (p + 12u <= n) {
+        uint8_t r0 = s[p + 10u], r1 = s[p + 11u];
+        if (r0 == 2u && (r1 == 3u || r1 == 1u)) { // `|GT` or `|GC` (+ donor)
+            out_keys[nk++] = (5u << 21) | (2u << 17) | core;
+        } else if (r0 == 1u && r1 == 3u) { // `|CT` (- acceptor, RC of AG)
+            out_keys[nk++] = (5u << 21) | (3u << 17) | core;
+        }
+    }
+    return nk;
+}
+
 inline void rescue_syntenic_intron_slot(
     const Genome& ga, int ctg_a, uint32_t sa, uint32_t ea,
     const Genome& gb, int ctg_b, uint32_t sb, uint32_t eb,
     char strand,
-    std::vector<AlignSegment>& out_rescued
+    std::vector<AlignSegment>& out_rescued,
+    bool internal_bracketed = false
 ) {
-    if (ea <= sa + 22 || eb <= sb + 22) return;
+    uint32_t min_slot = internal_bracketed ? 15u : 22u;
+    if (ea <= sa + min_slot || eb <= sb + min_slot) return;
     uint32_t len_a = ea - sa;
     uint32_t len_b = eb - sb;
-    if (len_a > 28000u || len_b > 34000u) return;
+    uint32_t max_la = internal_bracketed ? 48000u : 22000u;
+    uint32_t max_lb = internal_bracketed ? 56000u : 26000u;
+    if (len_a > max_la || len_b > max_lb) return;
 
     const auto& ca = ga.contigs[ctg_a];
     const auto& cb = gb.contigs[ctg_b];
@@ -1609,37 +1727,54 @@ inline void rescue_syntenic_intron_slot(
     // Fast path for tiny symmetric slots (`<= 2,600 bp`, `|len_a - len_b| <= 520 bp`): direct seedless banded SW!
     if (len_a <= 2600u && len_b <= 2600u &&
         std::abs(static_cast<int32_t>(len_a) - static_cast<int32_t>(len_b)) <= 520) {
-        direct_banded_local_sw(ptr_a, 0, len_a, ptr_b, 0, len_b, high_gc, 1120, hsps);
+        direct_banded_local_sw(ptr_a, 0, len_a, ptr_b, 0, len_b, high_gc, internal_bracketed ? 980 : 1120, hsps);
     }
 
-    // Unmasked Codon-Wobble (`12/14 bp`) + CNE (`15 bp`) micro-seed scan via O(L) L2SeedHashTable!
+    // Unmasked Codon-Wobble (`12/14 bp`), Splice-Micro (`10 bp`), & CNE (`15 bp`) scan via O(L) L2SeedHashTable!
     auto is_simple_tandem = [](const uint8_t* s, uint32_t p) -> bool {
         return (s[p] == s[p + 2] && s[p + 1] == s[p + 3] && s[p + 2] == s[p + 4] && s[p + 3] == s[p + 5]) ||
                (s[p] == s[p + 3] && s[p + 1] == s[p + 4] && s[p + 2] == s[p + 5] && s[p + 3] == s[p + 6]);
     };
 
     constexpr uint16_t MAX_SLOT_OCC = 12u;
-    const bool sub_cne = (std::max(len_a, len_b) > 6000u);
+    const uint32_t max_l = std::max(len_a, len_b);
+    const bool sub_cne = (max_l > 6000u);
+    const bool very_long_slot = (max_l > 28000u);
+    const bool scan_splice10 = (internal_bracketed && max_l <= 32000u);
     auto& sht = tls_seed_hash();
     sht.reset();
 
-    for (uint32_t p = 0; p + 12 <= len_b; ++p) {
+    for (uint32_t p = 0; p + 10 <= len_b; ++p) {
         if (p + 7 <= len_b && is_simple_tandem(ptr_b, p)) continue;
         uint32_t kc = 0;
-        if (seed_codon_t3(ptr_b, p, len_b, kc)) sht.insert_b(kc, p, MAX_SLOT_OCC);
-        if (p + 14 <= len_b && seed_codon_biophys14(ptr_b, p, len_b, kc)) sht.insert_b(kc, p, MAX_SLOT_OCC);
-        if ((!sub_cne || (p & 1u) == 0u) && p + 15 <= len_b && seed_cne_slot15(ptr_b, p, len_b, kc)) {
+        if (p + 12 <= len_b && seed_codon_t3(ptr_b, p, len_b, kc)) sht.insert_b(kc, p, MAX_SLOT_OCC);
+        if ((!very_long_slot || (p & 1u) == 0u) && p + 14 <= len_b && seed_codon_biophys14(ptr_b, p, len_b, kc)) {
             sht.insert_b(kc, p, MAX_SLOT_OCC);
+        }
+        if (!very_long_slot && (!sub_cne || (p & 1u) == 0u) && p + 15 <= len_b && seed_cne_slot15(ptr_b, p, len_b, kc)) {
+            sht.insert_b(kc, p, MAX_SLOT_OCC);
+        }
+        if (scan_splice10) {
+            uint32_t sks[2];
+            int nsk = seed_splice_micro10(ptr_b, p, len_b, sks);
+            for (int si = 0; si < nsk; ++si) sht.insert_b(sks[si], p, 8u);
         }
     }
     if (!sht.groups.empty()) {
-        for (uint32_t p = 0; p + 12 <= len_a; ++p) {
+        for (uint32_t p = 0; p + 10 <= len_a; ++p) {
             if (p + 7 <= len_a && is_simple_tandem(ptr_a, p)) continue;
             uint32_t kc = 0;
-            if (seed_codon_t3(ptr_a, p, len_a, kc)) sht.record_a(kc, p, MAX_SLOT_OCC);
-            if (p + 14 <= len_a && seed_codon_biophys14(ptr_a, p, len_a, kc)) sht.record_a(kc, p, MAX_SLOT_OCC);
-            if ((!sub_cne || (p & 1u) == 0u) && p + 15 <= len_a && seed_cne_slot15(ptr_a, p, len_a, kc)) {
+            if (p + 12 <= len_a && seed_codon_t3(ptr_a, p, len_a, kc)) sht.record_a(kc, p, MAX_SLOT_OCC);
+            if ((!very_long_slot || (p & 1u) == 0u) && p + 14 <= len_a && seed_codon_biophys14(ptr_a, p, len_a, kc)) {
                 sht.record_a(kc, p, MAX_SLOT_OCC);
+            }
+            if (!very_long_slot && (!sub_cne || (p & 1u) == 0u) && p + 15 <= len_a && seed_cne_slot15(ptr_a, p, len_a, kc)) {
+                sht.record_a(kc, p, MAX_SLOT_OCC);
+            }
+            if (scan_splice10) {
+                uint32_t sks[2];
+                int nsk = seed_splice_micro10(ptr_a, p, len_a, sks);
+                for (int si = 0; si < nsk; ++si) sht.record_a(sks[si], p, 8u);
             }
         }
     }
@@ -1654,8 +1789,10 @@ inline void rescue_syntenic_intron_slot(
         uint32_t pa = sht.matched_a[mi].pa;
         size_t mj = mi;
         uint32_t n_pb = 0;
+        bool has_sp10 = false;
         while (mj < sht.matched_a.size() && sht.matched_a[mj].pa == pa) {
             const auto& g = sht.groups[static_cast<size_t>(sht.matched_a[mj].grp_idx)];
+            if ((g.key >> 21) == 5u) has_sp10 = true;
             if (g.count_a <= MAX_SLOT_OCC) {
                 for (int32_t pi = g.head_pos; pi >= 0 && n_pb < 64u; pi = sht.pbs[static_cast<size_t>(pi)].next) {
                     local_pbs[n_pb++] = sht.pbs[static_cast<size_t>(pi)].pb;
@@ -1682,12 +1819,19 @@ inline void rescue_syntenic_intron_slot(
                 uint32_t dm = 0;
                 if (chk_l >= 21 && score_ungapped_hoxd55(ptr_a + pla, ptr_b + plb, chk_l, high_gc, dm) >= 920) {
                     triggered = true;
+                } else if (has_sp10 && internal_bracketed) {
+                    uint32_t m_l = std::min({16u, len_a - pa, len_b - pb});
+                    if (m_l >= 12u && score_ungapped_hoxd55(ptr_a + pa, ptr_b + pb, m_l, high_gc, dm) >= 760) {
+                        triggered = true;
+                    }
                 }
             }
 
             if (triggered) {
-                RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 440, true);
-                if (h.score >= 1040 && h.ea > h.sa + 20 && h.eb > h.sb + 20) {
+                RawHSP h = seed_ungapped_plus_gapped_extend(ptr_a, len_a, ptr_b, len_b, pa, pb, high_gc, 420, true);
+                bool std_ok = (h.score >= 1040 && h.ea > h.sa + 20 && h.eb > h.sb + 20);
+                bool mic_ok = (internal_bracketed && max_l <= 32000u && h.score >= 860 && h.ea >= h.sa + 13 && h.eb >= h.sb + 13);
+                if (std_ok || mic_ok) {
                     st.covered_until = h.ea;
                     dtbl.get(qdiag - 1).covered_until = std::max(dtbl.get(qdiag - 1).covered_until, h.ea);
                     dtbl.get(qdiag + 1).covered_until = std::max(dtbl.get(qdiag + 1).covered_until, h.ea);
@@ -1704,18 +1848,293 @@ inline void rescue_syntenic_intron_slot(
     std::vector<AlignSegment> cand_segs;
     chain_hsps_to_segments(
         hsps, ptr_a, ptr_b, tot_b, sa, sb, len_b,
-        ga.id, ctg_a, gb.id, ctg_b, strand, high_gc, 1180, 2, false, false, cand_segs, len_a
+        ga.id, ctg_a, gb.id, ctg_b, strand, high_gc, internal_bracketed ? 860 : 1180, 2, false, false, cand_segs, len_a
     );
+    if (cand_segs.empty()) return;
+
     const uint64_t slot_area = static_cast<uint64_t>(len_a) * static_cast<uint64_t>(len_b);
-    const int32_t strong_sc = (slot_area <= 16000000ull) ? 1580 : 1750;
-    const int32_t exon_sc   = (slot_area <= 16000000ull) ? 1180 : 1340;
+    const int32_t strong_sc = (slot_area <= 16000000ull) ? 1580 : ((slot_area <= 400000000ull) ? 1750 : 1920);
+    const int32_t exon_sc   = (slot_area <= 16000000ull) ? 1180 : ((slot_area <= 400000000ull) ? 1340 : 1480);
+
+    // Check if multiple colinear exons chain inside the same bracketed intron slot (`LASTZ inner` equivalent)
+    int64_t colinear_sum_sc = 0;
+    size_t colinear_cnt = 0;
+    if (internal_bracketed && cand_segs.size() >= 2) {
+        std::sort(cand_segs.begin(), cand_segs.end(), [](const AlignSegment& a, const AlignSegment& b) {
+            return a.start_a < b.start_a;
+        });
+        uint32_t prev_ea = 0, prev_ob = 0;
+        for (const auto& sg : cand_segs) {
+            uint32_t obs = (strand == '+') ? sg.start_b : (tot_b - sg.end_b);
+            uint32_t obe = (strand == '+') ? sg.end_b   : (tot_b - sg.start_b);
+            if (colinear_cnt == 0 || (sg.start_a >= prev_ea + 30u && obs >= prev_ob + 30u)) {
+                colinear_sum_sc += sg.score;
+                ++colinear_cnt;
+                prev_ea = sg.end_a;
+                prev_ob = obe;
+            }
+        }
+    }
+
+    const uint8_t* full_pa = ca.seq2b.data();
+    const uint32_t full_la = static_cast<uint32_t>(ca.seq2b.size());
+    const uint8_t* full_pb = (strand == '+') ? cb.seq2b.data() : cb.rc_seq2b.data();
+
     for (auto& seg : cand_segs) {
         uint32_t spn = std::max(1u, std::min(seg.end_a - seg.start_a, seg.end_b - seg.start_b));
-        if (spn < 21u) continue;
-        uint32_t req_id = (spn < 27u) ? 72u : 66u;
-        if (seg.score >= strong_sc || (seg.score >= exon_sc && seg.matches * 100u >= seg.aln_len * req_id)) {
-            out_rescued.push_back(std::move(seg));
+        if (spn >= 21u) {
+            uint32_t req_id = (spn < 27u) ? 72u : 66u;
+            if (seg.score >= strong_sc || (seg.score >= exon_sc && seg.matches * 100u >= seg.aln_len * req_id)) {
+                out_rescued.push_back(std::move(seg));
+            }
+        } else if (internal_bracketed && spn >= 13u && slot_area <= 650000000ull) {
+            // Ultra-short `13..20 bp` internal cassette micro-exon: require conserved canonical splice site(s) or multi-exon chain!
+            uint32_t obs = (strand == '+') ? seg.start_b : (tot_b - seg.end_b);
+            uint32_t obe = (strand == '+') ? seg.end_b   : (tot_b - seg.start_b);
+            int l_sp = 0, r_sp = 0;
+            for (uint32_t d = 0; d <= 3u && d <= seg.start_a && d <= obs; ++d) {
+                l_sp = std::max(l_sp, conserved_left_splice_bonus(full_pa, seg.start_a - d, full_pb, obs - d));
+            }
+            for (uint32_t d = 0; d <= 3u && seg.end_a + d <= full_la && obe + d <= tot_b; ++d) {
+                r_sp = std::max(r_sp, conserved_right_splice_bonus(full_pa, seg.end_a + d, full_la, full_pb, obe + d, tot_b));
+            }
+            bool both_spliced = (l_sp > 0 && r_sp > 0 && seg.matches * 100u >= seg.aln_len * 76u && seg.score >= 880);
+            bool one_spliced  = ((l_sp > 0 || r_sp > 0) && spn >= 17u && seg.matches * 100u >= seg.aln_len * 80u && seg.score >= 1060);
+            bool multi_chained = (colinear_cnt >= 2 && colinear_sum_sc >= 2250 && spn >= 15u &&
+                                  seg.matches * 100u >= seg.aln_len * 76u && seg.score >= 900);
+            if (both_spliced || one_spliced || multi_chained) {
+                out_rescued.push_back(std::move(seg));
+            }
         }
+    }
+}
+
+// Sequence-Blind Outward Canonical Splice-Junction & Exon-Edge Snapping (`CPU == GPU` deterministic):
+// Snaps prematurely X-drop-clipped exon ends (`1..16 bp`) right up to conserved `GT/GC...AG` (or `CT...AC/GC`)
+// splice junctions without touching internal alignment indels or shrinking any existing homology span!
+inline void refine_syntenic_splice_boundaries(
+    const Genome& ga,
+    const std::vector<Genome>& genomes,
+    std::vector<AlignSegment>& segs
+) {
+    if (segs.empty()) return;
+
+    struct GrpKey {
+        int sp_b;
+        int ctg_a;
+        int ctg_b;
+        char strand;
+        bool operator<(const GrpKey& o) const noexcept {
+            return std::tie(sp_b, ctg_a, ctg_b, strand) < std::tie(o.sp_b, o.ctg_a, o.ctg_b, o.strand);
+        }
+        bool operator==(const GrpKey& o) const noexcept {
+            return sp_b == o.sp_b && ctg_a == o.ctg_a && ctg_b == o.ctg_b && strand == o.strand;
+        }
+    };
+
+    std::vector<std::pair<GrpKey, size_t>> keyed;
+    keyed.reserve(segs.size());
+    for (size_t i = 0; i < segs.size(); ++i) {
+        keyed.push_back({GrpKey{segs[i].sp_b, segs[i].ctg_a, segs[i].ctg_b, segs[i].strand}, i});
+    }
+    std::sort(keyed.begin(), keyed.end(), [&](const auto& x, const auto& y) {
+        if (!(x.first == y.first)) return x.first < y.first;
+        const auto& sx = segs[x.second];
+        const auto& sy = segs[y.second];
+        if (sx.start_a != sy.start_a) return sx.start_a < sy.start_a;
+        return sx.end_a < sy.end_a;
+    });
+
+    size_t i0 = 0;
+    while (i0 < keyed.size()) {
+        size_t i1 = i0 + 1;
+        while (i1 < keyed.size() && keyed[i1].first == keyed[i0].first) ++i1;
+
+        const auto& gk = keyed[i0].first;
+        const auto& ca = ga.contigs[gk.ctg_a];
+        const auto& cb = genomes[gk.sp_b].contigs[gk.ctg_b];
+        const uint32_t len_a = static_cast<uint32_t>(ca.seq2b.size());
+        const uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
+        const uint8_t* pa = ca.seq2b.data();
+        const uint8_t* pb = (gk.strand == '+') ? cb.seq2b.data() : cb.rc_seq2b.data();
+        const bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
+        const int32_t m_sc = high_gc ? 84 : 91;
+
+        auto get_obs = [&](const AlignSegment& s) -> uint32_t {
+            return (s.strand == '+') ? s.start_b : (tot_b - s.end_b);
+        };
+        auto get_obe = [&](const AlignSegment& s) -> uint32_t {
+            return (s.strand == '+') ? s.end_b : (tot_b - s.start_b);
+        };
+
+        for (size_t gi = i0; gi < i1; ++gi) {
+            AlignSegment& s = segs[keyed[gi].second];
+            if (s.end_a > len_a || s.end_b > tot_b) continue;
+            uint32_t obs = get_obs(s);
+            uint32_t obe = get_obe(s);
+
+            // 1. Left outward snap (`d in 1..16`)
+            uint32_t lim_la = s.start_a;
+            uint32_t lim_lb = obs;
+            int cog_l = 0;
+            if (gi > i0) {
+                const AlignSegment& prev = segs[keyed[gi - 1].second];
+                uint32_t prev_obe = get_obe(prev);
+                if (prev.end_a <= s.start_a && prev_obe <= obs) {
+                    uint32_t ga_l = s.start_a - prev.end_a;
+                    uint32_t gb_l = obs - prev_obe;
+                    lim_la = (ga_l >= 40u && gb_l >= 40u) ? std::min(16u, ga_l - 4u) : 0u;
+                    lim_lb = (ga_l >= 40u && gb_l >= 40u) ? std::min(16u, gb_l - 4u) : 0u;
+                    if (ga_l >= 45u && ga_l <= 80000u && gb_l >= 45u && gb_l <= 90000u) {
+                        int r_prev = conserved_right_splice_bonus(pa, prev.end_a, len_a, pb, prev_obe, tot_b, 0);
+                        if (r_prev > 0) {
+                            cog_l = (pa[prev.end_a] == 2u) ? 1 : -1;
+                        }
+                    }
+                } else {
+                    lim_la = 0u; lim_lb = 0u;
+                }
+            } else {
+                lim_la = std::min(16u, lim_la);
+                lim_lb = std::min(16u, lim_lb);
+            }
+
+            uint32_t max_dl = std::min(lim_la, lim_lb);
+            if (max_dl >= 1u) {
+                int base_sp0 = conserved_left_splice_bonus(pa, s.start_a, pb, obs, cog_l);
+                int32_t req_tot = std::max<int32_t>(base_sp0 + 75, 80);
+                int32_t best_tot = req_tot - 1;
+                int32_t best_dna = 0;
+                uint32_t best_dl = 0, best_m = 0;
+                int32_t cum_dna = 0;
+                uint32_t cum_m = 0;
+
+                for (uint32_t d = 1; d <= max_dl; ++d) {
+                    uint8_t ba = pa[s.start_a - d];
+                    uint8_t bb = pb[obs - d];
+                    if (ba >= 4u || bb >= 4u) break;
+                    if (ba == bb) { cum_dna += m_sc; ++cum_m; }
+                    else if ((ba ^ bb) == 2u) { cum_dna -= 8; }
+                    else { cum_dna -= 88; }
+                    if (cum_dna < -180) break;
+
+                    int sp_b = conserved_left_splice_bonus(pa, s.start_a - d, pb, obs - d, cog_l);
+                    int32_t cand_tot = -1000000;
+                    if (sp_b > 0 && cum_dna >= -45 && (cum_m >= 1u || (d <= 2u && cum_dna >= -16))) {
+                        cand_tot = cum_dna + sp_b;
+                    } else if (ba == bb && cum_dna >= 80) {
+                        cand_tot = cum_dna;
+                    }
+                    if (cand_tot > best_tot) {
+                        best_tot = cand_tot;
+                        best_dl = d;
+                        best_dna = cum_dna;
+                        best_m = cum_m;
+                    }
+                }
+
+                if (best_dl > 0u) {
+                    s.start_a -= best_dl;
+                    if (s.strand == '+') s.start_b -= best_dl;
+                    else                 s.end_b   += best_dl;
+                    obs -= best_dl;
+                    s.aln_len += best_dl;
+                    s.matches += best_m;
+                    if (best_dna > 0) s.score += best_dna;
+                    if (!s.tracepoints.empty() &&
+                        static_cast<uint32_t>(s.tracepoints.front().step_a) + best_dl <= 65000u &&
+                        static_cast<uint32_t>(s.tracepoints.front().step_b) + best_dl <= 65000u) {
+                        s.tracepoints.front().step_a = static_cast<uint16_t>(s.tracepoints.front().step_a + best_dl);
+                        s.tracepoints.front().step_b = static_cast<uint16_t>(s.tracepoints.front().step_b + best_dl);
+                    } else {
+                        s.tracepoints.insert(s.tracepoints.begin(), TracePoint{static_cast<uint16_t>(best_dl), static_cast<uint16_t>(best_dl)});
+                    }
+                }
+            }
+
+            // 2. Right outward snap (`d in 1..16`)
+            uint32_t lim_ra = len_a - s.end_a;
+            uint32_t lim_rb = tot_b - obe;
+            int cog_r = 0;
+            if (gi + 1 < i1) {
+                const AlignSegment& nxt = segs[keyed[gi + 1].second];
+                uint32_t nxt_obs = get_obs(nxt);
+                if (s.end_a <= nxt.start_a && obe <= nxt_obs) {
+                    uint32_t ga_r = nxt.start_a - s.end_a;
+                    uint32_t gb_r = nxt_obs - obe;
+                    lim_ra = (ga_r >= 40u && gb_r >= 40u) ? std::min(16u, ga_r - 4u) : 0u;
+                    lim_rb = (ga_r >= 40u && gb_r >= 40u) ? std::min(16u, gb_r - 4u) : 0u;
+                    if (ga_r >= 45u && ga_r <= 80000u && gb_r >= 45u && gb_r <= 90000u) {
+                        for (uint32_t d2 = 0; d2 <= std::min<uint32_t>({12u, nxt.start_a, nxt_obs}); ++d2) {
+                            int l_nxt = conserved_left_splice_bonus(pa, nxt.start_a - d2, pb, nxt_obs - d2, 0);
+                            if (l_nxt > 0) {
+                                cog_r = (pa[nxt.start_a - d2 - 1u] == 2u) ? 1 : -1;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    lim_ra = 0u; lim_rb = 0u;
+                }
+            } else {
+                lim_ra = std::min(16u, lim_ra);
+                lim_rb = std::min(16u, lim_rb);
+            }
+
+            uint32_t max_dr = std::min(lim_ra, lim_rb);
+            if (max_dr >= 1u) {
+                int base_sp0 = conserved_right_splice_bonus(pa, s.end_a, len_a, pb, obe, tot_b, cog_r);
+                int32_t req_tot = std::max<int32_t>(base_sp0 + 75, 80);
+                int32_t best_tot = req_tot - 1;
+                int32_t best_dna = 0;
+                uint32_t best_dr = 0, best_m = 0;
+                int32_t cum_dna = 0;
+                uint32_t cum_m = 0;
+
+                for (uint32_t d = 1; d <= max_dr; ++d) {
+                    uint8_t ba = pa[s.end_a + d - 1u];
+                    uint8_t bb = pb[obe + d - 1u];
+                    if (ba >= 4u || bb >= 4u) break;
+                    if (ba == bb) { cum_dna += m_sc; ++cum_m; }
+                    else if ((ba ^ bb) == 2u) { cum_dna -= 8; }
+                    else { cum_dna -= 88; }
+                    if (cum_dna < -180) break;
+
+                    int sp_b = conserved_right_splice_bonus(pa, s.end_a + d, len_a, pb, obe + d, tot_b, cog_r);
+                    int32_t cand_tot = -1000000;
+                    if (sp_b > 0 && cum_dna >= -45 && (cum_m >= 1u || (d <= 2u && cum_dna >= -16))) {
+                        cand_tot = cum_dna + sp_b;
+                    } else if (ba == bb && cum_dna >= 80) {
+                        cand_tot = cum_dna;
+                    }
+                    if (cand_tot > best_tot) {
+                        best_tot = cand_tot;
+                        best_dr = d;
+                        best_dna = cum_dna;
+                        best_m = cum_m;
+                    }
+                }
+
+                if (best_dr > 0u) {
+                    s.end_a += best_dr;
+                    if (s.strand == '+') s.end_b += best_dr;
+                    else                 s.start_b -= best_dr;
+                    obe += best_dr;
+                    s.aln_len += best_dr;
+                    s.matches += best_m;
+                    if (best_dna > 0) s.score += best_dna;
+                    if (!s.tracepoints.empty() &&
+                        static_cast<uint32_t>(s.tracepoints.back().step_a) + best_dr <= 65000u &&
+                        static_cast<uint32_t>(s.tracepoints.back().step_b) + best_dr <= 65000u) {
+                        s.tracepoints.back().step_a = static_cast<uint16_t>(s.tracepoints.back().step_a + best_dr);
+                        s.tracepoints.back().step_b = static_cast<uint16_t>(s.tracepoints.back().step_b + best_dr);
+                    } else {
+                        s.tracepoints.push_back(TracePoint{static_cast<uint16_t>(best_dr), static_cast<uint16_t>(best_dr)});
+                    }
+                }
+            }
+        }
+        i0 = i1;
     }
 }
 
