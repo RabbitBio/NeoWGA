@@ -13,6 +13,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace avian {
 
@@ -366,11 +369,13 @@ inline DivergenceModel build_divergence_model(
     for (size_t s = 0; s < N; ++s) {
         contiguity[s] = static_cast<double>(bundles[s].genome.total_bp) /
                         std::max<size_t>(1, bundles[s].genome.contigs.size());
+        auto anc = bundles[s].anchor_view();
         std::vector<uint64_t> hashed;
-        hashed.reserve(bundles[s].anchors.size() / 3 + 16);
-        for (const auto& a : bundles[s].anchors) {
-            if (((a.key >> 62) & 3ull) == 0ull) {
-                uint64_t h = (a.key ^ (a.key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        hashed.reserve(anc.size() / 3 + 16);
+        for (size_t ai = 0; ai < anc.size(); ++ai) {
+            uint64_t ak = anc.key_at(ai);
+            if (((ak >> 62) & 3ull) == 0ull) {
+                uint64_t h = (ak ^ (ak >> 30)) * 0xbf58476d1ce4e5b9ULL;
                 h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
                 hashed.push_back(h ^ (h >> 31));
             }
@@ -526,7 +531,8 @@ struct SparseSyntenyGraph {
 inline SparseSyntenyGraph build_sparse_synteny_graph(
     std::vector<PrecompiledGenomeBundle>& bundles,
     const DivergenceModel& div_mat,
-    size_t& out_n_pillars
+    size_t& out_n_pillars,
+    double* out_deferred_seq_sec = nullptr
 ) {
     out_n_pillars = 0;
     const size_t N = bundles.size();
@@ -630,15 +636,26 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
 
     // Ensure every bundle's anchor table is sorted by `key` ascending (true by construction in .avian2b)
     size_t total_anc = 0;
-    for (size_t s = 0; s < N; ++s) total_anc += bundles[s].anchors.size();
-    if (total_anc == 0) return graph;
+    for (size_t s = 0; s < N; ++s) total_anc += bundles[s].anchor_view().size();
+    if (total_anc == 0) {
+        auto td0 = std::chrono::steady_clock::now();
+        for (size_t s = 0; s < N; ++s) materialize_deferred_avian2b_sequences(bundles[s]);
+        if (out_deferred_seq_sec) *out_deferred_seq_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - td0).count();
+        return graph;
+    }
 
     #pragma omp parallel for schedule(dynamic, 1)
     for (size_t s = 0; s < N; ++s) {
-        auto& anc = bundles[s].anchors;
-        if (!std::is_sorted(anc.begin(), anc.end(), [](const PanAnchor& a, const PanAnchor& b) {
-                return a.key < b.key;
-            })) {
+        auto av = bundles[s].anchor_view();
+        if (!av.is_key_sorted()) {
+            if (bundles[s].anchors.empty() && av.size() > 0) {
+                bundles[s].anchors.resize(av.size());
+                for (size_t i = 0; i < av.size(); ++i) bundles[s].anchors[i] = av[i];
+                bundles[s].mmap_anc_bytes = nullptr;
+                bundles[s].mmap_anc_count = 0;
+                if (bundles[s].anc_mmap) { bundles[s].anc_mmap->release(); bundles[s].anc_mmap.reset(); }
+            }
+            auto& anc = bundles[s].anchors;
             std::sort(anc.begin(), anc.end(), [](const PanAnchor& a, const PanAnchor& b) {
                 if (a.key != b.key) return a.key < b.key;
                 return a.ctg < b.ctg;
@@ -651,9 +668,9 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
     sample_keys.reserve(8192);
     size_t sample_step = std::max<size_t>(1, total_anc / 8192);
     for (size_t s = 0; s < N; ++s) {
-        const auto& anc = bundles[s].anchors;
+        auto anc = bundles[s].anchor_view();
         for (size_t idx = 0; idx < anc.size(); idx += sample_step) {
-            sample_keys.push_back(anc[idx].key);
+            sample_keys.push_back(anc.key_at(idx));
         }
     }
     std::sort(sample_keys.begin(), sample_keys.end());
@@ -684,169 +701,187 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
         size_t end_idx;
     };
 
-    #pragma omp parallel reduction(+:total_pillars_acc)
-    {
-        int tid = omp_get_thread_num();
-        auto& local_p = tls_hits[static_cast<size_t>(tid)];
-        std::vector<std::pair<int, int>> sp_slice(N, {-1, 0});
-        std::vector<int> present_sps;
-        present_sps.reserve(64);
-        std::vector<SpeciesInterval> pil_mem;
-        pil_mem.reserve(128);
-        std::vector<HeapNode> heap;
-        heap.reserve(N);
+    // Process 512 key-ranges in 4 streaming waves of 128 ranges, evicting completed mmap pages after each wave
+    // so resident anchor pages NEVER exceed ~11 GB even on 10+ vertebrate genomes!
+    constexpr size_t WAVE_RANGES = 128;
+    for (size_t wave_beg = 0; wave_beg < num_key_ranges; wave_beg += WAVE_RANGES) {
+        const size_t wave_end = std::min(num_key_ranges, wave_beg + WAVE_RANGES);
 
-        auto heap_less = [](const HeapNode& a, const HeapNode& b) {
-            return (a.key != b.key) ? (a.key < b.key) : (a.sp < b.sp);
-        };
-        auto sift_down = [&](size_t idx) {
-            const size_t hsz = heap.size();
-            while (true) {
-                size_t l = (idx << 1) + 1;
-                if (l >= hsz) break;
-                size_t r = l + 1;
-                size_t sm = (r < hsz && heap_less(heap[r], heap[l])) ? r : l;
-                if (!heap_less(heap[sm], heap[idx])) break;
-                std::swap(heap[idx], heap[sm]);
-                idx = sm;
-            }
-        };
+        #pragma omp parallel reduction(+:total_pillars_acc)
+        {
+            int tid = omp_get_thread_num();
+            auto& local_p = tls_hits[static_cast<size_t>(tid)];
+            std::vector<std::pair<int, int>> sp_slice(N, {-1, 0});
+            std::vector<int> present_sps;
+            present_sps.reserve(64);
+            std::vector<SpeciesInterval> pil_mem;
+            pil_mem.reserve(128);
+            std::vector<HeapNode> heap;
+            heap.reserve(N);
 
-        #pragma omp for schedule(dynamic, 1)
-        for (size_t kr = 0; kr < num_key_ranges; ++kr) {
-            uint64_t k_lo = (kr == 0) ? 0ull : splitters[kr - 1];
-            bool has_hi = (kr < splitters.size());
-            uint64_t k_hi = has_hi ? splitters[kr] : UINT64_MAX;
-
-            heap.clear();
-            for (size_t s = 0; s < N; ++s) {
-                const auto& anc = bundles[s].anchors;
-                if (anc.empty()) continue;
-                size_t lo = (kr == 0)
-                    ? 0ull
-                    : static_cast<size_t>(std::lower_bound(
-                          anc.begin(), anc.end(), k_lo,
-                          [](const PanAnchor& a, uint64_t kv) { return a.key < kv; }
-                      ) - anc.begin());
-                size_t hi = has_hi
-                    ? static_cast<size_t>(std::lower_bound(
-                          anc.begin() + static_cast<std::ptrdiff_t>(lo), anc.end(), k_hi,
-                          [](const PanAnchor& a, uint64_t kv) { return a.key < kv; }
-                      ) - anc.begin())
-                    : anc.size();
-                if (lo < hi) {
-                    heap.push_back(HeapNode{anc[lo].key, static_cast<uint32_t>(s), lo, hi});
+            auto heap_less = [](const HeapNode& a, const HeapNode& b) {
+                return (a.key != b.key) ? (a.key < b.key) : (a.sp < b.sp);
+            };
+            auto sift_down = [&](size_t idx) {
+                const size_t hsz = heap.size();
+                while (true) {
+                    size_t l = (idx << 1) + 1;
+                    if (l >= hsz) break;
+                    size_t r = l + 1;
+                    size_t sm = (r < hsz && heap_less(heap[r], heap[l])) ? r : l;
+                    if (!heap_less(heap[sm], heap[idx])) break;
+                    std::swap(heap[idx], heap[sm]);
+                    idx = sm;
                 }
-            }
-            for (size_t idx = heap.size() / 2; idx > 0; --idx) sift_down(idx - 1);
+            };
 
-            while (!heap.empty()) {
-                uint64_t cur_key = heap[0].key;
-                // O(1) singleton skip: if neither child in the min-heap shares `cur_key`, distinct_sp == 1!
-                if (heap.size() == 1 || (heap[1].key != cur_key && (heap.size() < 3 || heap[2].key != cur_key))) {
-                    auto& top = heap[0];
-                    const auto& anc = bundles[top.sp].anchors;
-                    size_t ke = top.cur + 1;
-                    while (ke < top.end_idx && anc[ke].key == cur_key) ++ke;
-                    if (ke < top.end_idx) {
-                        top.cur = ke;
-                        top.key = anc[ke].key;
-                        sift_down(0);
-                    } else {
-                        heap[0] = heap.back();
-                        heap.pop_back();
-                        if (!heap.empty()) sift_down(0);
+            #pragma omp for schedule(dynamic, 1)
+            for (size_t kr = wave_beg; kr < wave_end; ++kr) {
+                uint64_t k_lo = (kr == 0) ? 0ull : splitters[kr - 1];
+                bool has_hi = (kr < splitters.size());
+                uint64_t k_hi = has_hi ? splitters[kr] : UINT64_MAX;
+
+                heap.clear();
+                for (size_t s = 0; s < N; ++s) {
+                    auto anc = bundles[s].anchor_view();
+                    if (anc.empty()) continue;
+                    size_t lo = (kr == 0) ? 0ull : anc.lower_bound_key(0, anc.size(), k_lo);
+                    size_t hi = has_hi ? anc.lower_bound_key(lo, anc.size(), k_hi) : anc.size();
+                    if (lo < hi) {
+                        heap.push_back(HeapNode{anc.key_at(lo), static_cast<uint32_t>(s), lo, hi});
                     }
-                    continue;
                 }
+                for (size_t idx = heap.size() / 2; idx > 0; --idx) sift_down(idx - 1);
 
-                pil_mem.clear();
-                present_sps.clear();
-                size_t cnt = 0;
-                bool have_first = false;
-                uint8_t ref_rc = 0;
-                uint8_t gt = static_cast<uint8_t>((cur_key >> 62) & 3ull);
-                uint32_t span_len = (gt == 2u) ? 24u : ((gt == 1u) ? 22u : 21u);
-
-                while (!heap.empty() && heap[0].key == cur_key) {
-                    uint32_t s = heap[0].sp;
-                    const auto& anc = bundles[s].anchors;
-                    size_t k = heap[0].cur;
-                    size_t ke = k + 1;
-                    while (ke < heap[0].end_idx && anc[ke].key == cur_key) ++ke;
-                    if (!have_first) {
-                        ref_rc = anc[k].is_rc;
-                        have_first = true;
-                    }
-                    size_t mult = ke - k;
-                    cnt += mult;
-                    if (mult <= 2) {
-                        int beg = static_cast<int>(pil_mem.size());
-                        for (size_t m = k; m < ke; ++m) {
-                            char rel_st = (anc[m].is_rc == ref_rc) ? '+' : '-';
-                            pil_mem.push_back(SpeciesInterval{
-                                static_cast<int>(s),
-                                static_cast<int>(anc[m].ctg),
-                                anc[m].pos,
-                                anc[m].pos + span_len,
-                                rel_st
-                            });
+                while (!heap.empty()) {
+                    uint64_t cur_key = heap[0].key;
+                    // O(1) singleton skip: if neither child in the min-heap shares `cur_key`, distinct_sp == 1!
+                    if (heap.size() == 1 || (heap[1].key != cur_key && (heap.size() < 3 || heap[2].key != cur_key))) {
+                        auto& top = heap[0];
+                        auto anc = bundles[top.sp].anchor_view();
+                        size_t ke = top.cur + 1;
+                        while (ke < top.end_idx && anc.key_at(ke) == cur_key) ++ke;
+                        if (ke < top.end_idx) {
+                            top.cur = ke;
+                            top.key = anc.key_at(ke);
+                            sift_down(0);
+                        } else {
+                            heap[0] = heap.back();
+                            heap.pop_back();
+                            if (!heap.empty()) sift_down(0);
                         }
-                        sp_slice[s] = {beg, static_cast<int>(pil_mem.size())};
-                        present_sps.push_back(static_cast<int>(s));
+                        continue;
                     }
 
-                    if (ke < heap[0].end_idx) {
-                        heap[0].cur = ke;
-                        heap[0].key = anc[ke].key;
-                        sift_down(0);
-                    } else {
-                        heap[0] = heap.back();
-                        heap.pop_back();
-                        if (!heap.empty()) sift_down(0);
-                    }
-                }
+                    pil_mem.clear();
+                    present_sps.clear();
+                    size_t cnt = 0;
+                    bool have_first = false;
+                    uint8_t ref_rc = 0;
+                    uint8_t gt = static_cast<uint8_t>((cur_key >> 62) & 3ull);
+                    uint32_t span_len = (gt == 2u) ? 24u : ((gt == 1u) ? 22u : 21u);
 
-                if (cnt >= 2 && cnt <= N * 2 && present_sps.size() >= 2) {
-                    ++total_pillars_acc;
-                    for (int s_src : present_sps) {
-                        auto [a0, a1] = sp_slice[static_cast<size_t>(s_src)];
-                        for (const auto& ed : dir_adj[static_cast<size_t>(s_src)]) {
-                            auto [b0, b1] = sp_slice[ed.dst_sp];
-                            if (b0 < 0) continue;
-                            auto& out_vec = local_p[ed.pid];
-                            uint8_t u11 = (a1 - a0 == 1 && b1 - b0 == 1) ? 1u : 0u;
-                            for (int a = a0; a < a1; ++a) {
-                                for (int b = b0; b < b1; ++b) {
-                                    uint8_t rm = (pil_mem[a].strand != pil_mem[b].strand) ? 1u : 0u;
-                                    if (ed.swapped == 0) {
-                                        out_vec.push_back(RawPairHit{
-                                            static_cast<uint32_t>(pil_mem[a].ctg), pil_mem[a].start,
-                                            static_cast<uint32_t>(pil_mem[b].ctg), pil_mem[b].start,
-                                            rm, gt, u11
-                                        });
-                                    } else {
-                                        out_vec.push_back(RawPairHit{
-                                            static_cast<uint32_t>(pil_mem[b].ctg), pil_mem[b].start,
-                                            static_cast<uint32_t>(pil_mem[a].ctg), pil_mem[a].start,
-                                            rm, gt, u11
-                                        });
+                    while (!heap.empty() && heap[0].key == cur_key) {
+                        uint32_t s = heap[0].sp;
+                        auto anc = bundles[s].anchor_view();
+                        size_t k = heap[0].cur;
+                        size_t ke = k + 1;
+                        while (ke < heap[0].end_idx && anc.key_at(ke) == cur_key) ++ke;
+                        PanAnchor ak0 = anc[k];
+                        if (!have_first) {
+                            ref_rc = ak0.is_rc;
+                            have_first = true;
+                        }
+                        size_t mult = ke - k;
+                        cnt += mult;
+                        if (mult <= 2) {
+                            int beg = static_cast<int>(pil_mem.size());
+                            for (size_t m = k; m < ke; ++m) {
+                                PanAnchor am = (m == k) ? ak0 : anc[m];
+                                char rel_st = (am.is_rc == ref_rc) ? '+' : '-';
+                                pil_mem.push_back(SpeciesInterval{
+                                    static_cast<int>(s),
+                                    static_cast<int>(am.ctg),
+                                    am.pos,
+                                    am.pos + span_len,
+                                    rel_st
+                                });
+                            }
+                            sp_slice[s] = {beg, static_cast<int>(pil_mem.size())};
+                            present_sps.push_back(static_cast<int>(s));
+                        }
+
+                        if (ke < heap[0].end_idx) {
+                            heap[0].cur = ke;
+                            heap[0].key = anc.key_at(ke);
+                            sift_down(0);
+                        } else {
+                            heap[0] = heap.back();
+                            heap.pop_back();
+                            if (!heap.empty()) sift_down(0);
+                        }
+                    }
+
+                    if (cnt >= 2 && cnt <= N * 2 && present_sps.size() >= 2) {
+                        ++total_pillars_acc;
+                        for (int s_src : present_sps) {
+                            auto [a0, a1] = sp_slice[static_cast<size_t>(s_src)];
+                            for (const auto& ed : dir_adj[static_cast<size_t>(s_src)]) {
+                                auto [b0, b1] = sp_slice[ed.dst_sp];
+                                if (b0 < 0) continue;
+                                auto& out_vec = local_p[ed.pid];
+                                uint8_t u11 = (a1 - a0 == 1 && b1 - b0 == 1) ? 1u : 0u;
+                                for (int a = a0; a < a1; ++a) {
+                                    for (int b = b0; b < b1; ++b) {
+                                        uint8_t rm = (pil_mem[a].strand != pil_mem[b].strand) ? 1u : 0u;
+                                        if (ed.swapped == 0) {
+                                            out_vec.push_back(RawPairHit{
+                                                static_cast<uint32_t>(pil_mem[a].ctg), pil_mem[a].start,
+                                                static_cast<uint32_t>(pil_mem[b].ctg), pil_mem[b].start,
+                                                rm, gt, u11
+                                            });
+                                        } else {
+                                            out_vec.push_back(RawPairHit{
+                                                static_cast<uint32_t>(pil_mem[b].ctg), pil_mem[b].start,
+                                                static_cast<uint32_t>(pil_mem[a].ctg), pil_mem[a].start,
+                                                rm, gt, u11
+                                            });
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                for (int s_src : present_sps) sp_slice[static_cast<size_t>(s_src)] = {-1, 0};
+                    for (int s_src : present_sps) sp_slice[static_cast<size_t>(s_src)] = {-1, 0};
+                }
+            }
+        }
+
+        if (wave_end < splitters.size()) {
+            uint64_t done_key = splitters[wave_end - 1];
+            for (size_t s = 0; s < N; ++s) {
+                auto av = bundles[s].anchor_view();
+                if (!av.empty()) {
+                    size_t done_idx = av.lower_bound_key(0, av.size(), done_key);
+                    bundles[s].evict_anchor_prefix_pages(done_idx);
+                }
             }
         }
     }
     out_n_pillars = total_pillars_acc;
 
-    // Immediately release all `.avian2b` anchor arrays (~36 GB on 10 birds!) before allocating pairwise hit buckets!
+    // Immediately unmap/release all `.avian2b` anchor arrays (~44 GB on 10 birds!) BEFORE unpacking sequences!
     for (size_t s = 0; s < N; ++s) {
-        std::vector<PanAnchor>().swap(bundles[s].anchors);
+        bundles[s].release_anchors();
+    }
+
+    auto t_unp_0 = std::chrono::steady_clock::now();
+    for (size_t s = 0; s < N; ++s) {
+        materialize_deferred_avian2b_sequences(bundles[s]);
+    }
+    if (out_deferred_seq_sec) {
+        *out_deferred_seq_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_unp_0).count();
     }
 
     bool small_dataset = (bundles[0].genome.total_bp < 50000000ull);
@@ -1491,6 +1526,11 @@ inline SparseSyntenyGraph build_sparse_synteny_graph(
         }
     }
 
+    std::vector<std::vector<std::vector<RawPairHit>>>().swap(tls_hits);
+    std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>>().swap(sp_ngaps);
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
+#endif
     return graph;
 }
 
@@ -2395,9 +2435,13 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
                     const auto& cb = genomes[bx.sp_b].contigs[bx.ctg_b];
                     uint32_t rc_off = (bx.strand == '+') ? bx.sb : (bx.tot_b - bx.eb);
                     const uint8_t* pa_ptr = ca.seq2b.data() + bx.sa;
-                    const uint8_t* ma_ptr = ca.softmask.data() + bx.sa;
                     const uint8_t* pb_ptr = (bx.strand == '+') ? (cb.seq2b.data() + bx.sb) : (cb.rc_seq2b.data() + rc_off);
-                    const uint8_t* mb_ptr = (bx.strand == '+') ? (cb.softmask.data() + bx.sb) : (cb.rc_mask.data() + rc_off);
+                    thread_local std::vector<uint8_t> tls_box_ma, tls_box_mb;
+                    ca.softmask.unpack_to(bx.sa, len_a, tls_box_ma);
+                    if (bx.strand == '+') cb.softmask.unpack_to(bx.sb, len_b, tls_box_mb);
+                    else                  cb.rc_mask.unpack_to(rc_off, len_b, tls_box_mb);
+                    const uint8_t* ma_ptr = tls_box_ma.data();
+                    const uint8_t* mb_ptr = tls_box_mb.data();
 
                     box_hsps.clear();
                     align_tiled_box_cpu_avx512(
@@ -2470,6 +2514,9 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
             }
             for (auto& s : hop1_segs) hub_segs.push_back(std::move(s));
             for (auto& s : hop2_segs) hub_segs.push_back(std::move(s));
+        }
+        for (size_t ji = j_lo; ji < j_hi; ++ji) {
+            std::vector<AlignSegment>().swap(per_job_segs[ji]);
         }
 
         // Score-priority 1-to-1 orthology pruning per member species inside `blk`:
@@ -2610,44 +2657,44 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
                     return a->start_a < b->start_a;
                 });
 
-                // 1. Leading flank slot (up to 14 kb / 18 kb for long Intron 1)
+                // 1. Leading flank slot (up to 20 kb / 25 kb for long Intron 1)
                 const auto* f0 = same_segs.front();
-                if (f0->start_a > hub.start + 22u && f0->start_a - hub.start <= 14000u) {
+                if (f0->start_a > hub.start + 22u && f0->start_a - hub.start <= 20000u) {
                     uint32_t ms = (mem.strand == '+') ? mem.start : f0->end_b;
                     uint32_t me = (mem.strand == '+') ? f0->start_b : mem.end;
-                    if (me > ms + 22u && me - ms <= 18000u) {
+                    if (me > ms + 22u && me - ms <= 25000u) {
                         rescue_syntenic_intron_slot(
                             genomes[hub.sp], hub.ctg, hub.start, f0->start_a,
-                            genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs
+                            genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs, false
                         );
                     }
                 }
 
-                // 2. Internal colinear intron slots (even across asymmetric transposon insertions up to 34 kb!)
+                // 2. Internal doubly-bracketed colinear intron slots (up to 48 kb / 56 kb + cassette micro-exon rescue!)
                 for (size_t si = 0; si + 1 < same_segs.size(); ++si) {
                     const auto* sL = same_segs[si];
                     const auto* sR = same_segs[si + 1];
-                    if (sR->start_a <= sL->end_a + 22u) continue;
+                    if (sR->start_a <= sL->end_a + 15u) continue;
                     uint32_t hs = sL->end_a, he = sR->start_a;
                     uint32_t ms = (mem.strand == '+') ? sL->end_b : sR->end_b;
                     uint32_t me = (mem.strand == '+') ? sR->start_b : sL->start_b;
-                    if (me > ms + 22u && he - hs <= 28000u && me - ms <= 34000u) {
+                    if (me > ms + 15u && he - hs <= 48000u && me - ms <= 56000u) {
                         rescue_syntenic_intron_slot(
                             genomes[hub.sp], hub.ctg, hs, he,
-                            genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs
+                            genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs, true
                         );
                     }
                 }
 
-                // 3. Trailing flank slot (up to 14 kb / 18 kb)
+                // 3. Trailing flank slot (up to 20 kb / 25 kb)
                 const auto* fb = same_segs.back();
-                if (hub.end > fb->end_a + 22u && hub.end - fb->end_a <= 14000u) {
+                if (hub.end > fb->end_a + 22u && hub.end - fb->end_a <= 20000u) {
                     uint32_t ms = (mem.strand == '+') ? fb->end_b : mem.start;
                     uint32_t me = (mem.strand == '+') ? mem.end : fb->start_b;
-                    if (me > ms + 22u && me - ms <= 18000u) {
+                    if (me > ms + 22u && me - ms <= 25000u) {
                         rescue_syntenic_intron_slot(
                             genomes[hub.sp], hub.ctg, fb->end_a, hub.end,
-                            genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs
+                            genomes[mem.sp], mem.ctg, ms, me, mem.strand, slot_segs, false
                         );
                     }
                 }
@@ -2720,9 +2767,16 @@ inline std::vector<BlockAlignedEdges> align_all_synteny_blocks(
             prune_block_orthology(hub_segs);
         }
 
+        // Snap prematurely clipped exon edges (`1..16 bp`) to conserved canonical splice junctions (`CPU == GPU` exact)!
+        refine_syntenic_splice_boundaries(genomes[hub.sp], genomes, hub_segs);
+
         results[b].hub_to_member_segs = std::move(hub_segs);
     }
 
+    std::vector<std::vector<AlignSegment>>().swap(per_job_segs);
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
+#endif
     return results;
 }
 
@@ -3220,14 +3274,57 @@ inline size_t rescue_unplaced_short_contigs_pass15(
                     genomes[0], static_cast<int>(best.h_ctg), aln_s, aln_e,
                     genomes[cd.sp], cd.ctg, 0u, L, st, segs
                 );
+            } else if (!segs.empty()) {
+                // Complete secondary/high-GC/micro exons on the ALREADY uniquely anchored short contig!
+                deduplicate_pair_segments(segs);
+                std::sort(segs.begin(), segs.end(), [](const AlignSegment& a, const AlignSegment& b) {
+                    return a.start_a < b.start_a;
+                });
+                std::vector<AlignSegment> extra_slot_segs;
+                const auto& f0 = segs.front();
+                uint32_t l_ms = (st == '+') ? 0u : f0.end_b;
+                uint32_t l_me = (st == '+') ? f0.start_b : L;
+                if (f0.start_a > aln_s + 22u && l_me > l_ms + 22u) {
+                    rescue_syntenic_intron_slot(
+                        genomes[0], static_cast<int>(best.h_ctg), aln_s, f0.start_a,
+                        genomes[cd.sp], cd.ctg, l_ms, l_me, st, extra_slot_segs, false
+                    );
+                }
+                for (size_t si = 0; si + 1 < segs.size(); ++si) {
+                    const auto& sL = segs[si];
+                    const auto& sR = segs[si + 1];
+                    uint32_t i_ms = (st == '+') ? sL.end_b : sR.end_b;
+                    uint32_t i_me = (st == '+') ? sR.start_b : sL.start_b;
+                    if (sR.start_a > sL.end_a + 15u && i_me > i_ms + 15u) {
+                        rescue_syntenic_intron_slot(
+                            genomes[0], static_cast<int>(best.h_ctg), sL.end_a, sR.start_a,
+                            genomes[cd.sp], cd.ctg, i_ms, i_me, st, extra_slot_segs, true
+                        );
+                    }
+                }
+                const auto& fb = segs.back();
+                uint32_t r_ms = (st == '+') ? fb.end_b : 0u;
+                uint32_t r_me = (st == '+') ? L : fb.start_b;
+                if (aln_e > fb.end_a + 22u && r_me > r_ms + 22u) {
+                    rescue_syntenic_intron_slot(
+                        genomes[0], static_cast<int>(best.h_ctg), fb.end_a, aln_e,
+                        genomes[cd.sp], cd.ctg, r_ms, r_me, st, extra_slot_segs, false
+                    );
+                }
+                for (auto& es : extra_slot_segs) segs.push_back(std::move(es));
             }
             deduplicate_pair_segments(segs);
+            refine_syntenic_splice_boundaries(genomes[0], genomes, segs);
 
             std::vector<AlignSegment> kept;
             int64_t sum_sc = 0;
+            bool has_primary_anchor_seg = false;
+            for (const auto& sg : segs) {
+                if (sg.end_a >= sg.start_a + 26u) { has_primary_anchor_seg = true; break; }
+            }
             for (auto& sg : segs) {
                 uint32_t spn = sg.end_a - sg.start_a;
-                if (spn < 26u) continue;
+                if (spn < (has_primary_anchor_seg ? 16u : 26u)) continue;
                 if (covered_bp(hub_sp_cov[cd.sp][best.h_ctg], sg.start_a, sg.end_a) * 100ull >=
                     static_cast<uint64_t>(spn) * 50ull) {
                     continue;

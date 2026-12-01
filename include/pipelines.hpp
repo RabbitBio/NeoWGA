@@ -127,7 +127,7 @@ inline Genome build_unmatched_pack(
         const auto& src = g.contigs[ctg_id];
         uint32_t vs = static_cast<uint32_t>(vc.seq2b.size());
         vc.seq2b.insert(vc.seq2b.end(), src.seq2b.begin() + s, src.seq2b.begin() + e);
-        vc.softmask.insert(vc.softmask.end(), src.softmask.begin() + s, src.softmask.begin() + e);
+        vc.softmask.append_slice(src.softmask, s, e);
         for (uint32_t i = s; i < e; ++i) {
             uint8_t b = src.seq2b[i];
             if (b < 4) { ++val_cnt; if (b == 1 || b == 2) ++gc_cnt; }
@@ -135,7 +135,7 @@ inline Genome build_unmatched_pack(
         uint32_t ve = static_cast<uint32_t>(vc.seq2b.size());
         out_slices.push_back({vs, ve, ctg_id, s});
         vc.seq2b.insert(vc.seq2b.end(), 32, 4);
-        vc.softmask.insert(vc.softmask.end(), 32, 1);
+        vc.softmask.append_fill(32, 1);
     };
 
     for (size_t c = 0; c < g.contigs.size(); ++c) {

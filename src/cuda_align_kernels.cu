@@ -664,21 +664,19 @@ void CudaGenomeContext::upload_genomes(const std::vector<Genome>& genomes) {
                 size_t rel = (off + pos) - chunk_base;
                 size_t take = std::min(len - pos, CHUNK - rel);
                 const uint8_t* sf = ctg.seq2b.data() + pos;
-                const uint8_t* mf = ctg.softmask.data() + pos;
                 const uint8_t* sr = ctg.rc_seq2b.data() + pos;
-                const uint8_t* mr = ctg.rc_mask.data() + pos;
                 uint8_t* df = b_fwd.data() + rel;
                 uint8_t* dr = b_rc.data() + rel;
                 if (take >= 65536) {
                     #pragma omp parallel for schedule(static)
                     for (size_t k = 0; k < take; ++k) {
-                        df[k] = static_cast<uint8_t>(((mf[k] & 1u) << 3) | (sf[k] & 7u));
-                        dr[k] = static_cast<uint8_t>(((mr[k] & 1u) << 3) | (sr[k] & 7u));
+                        df[k] = static_cast<uint8_t>((ctg.softmask[pos + k] << 3) | (sf[k] & 7u));
+                        dr[k] = static_cast<uint8_t>((ctg.rc_mask[pos + k] << 3) | (sr[k] & 7u));
                     }
                 } else {
                     for (size_t k = 0; k < take; ++k) {
-                        df[k] = static_cast<uint8_t>(((mf[k] & 1u) << 3) | (sf[k] & 7u));
-                        dr[k] = static_cast<uint8_t>(((mr[k] & 1u) << 3) | (sr[k] & 7u));
+                        df[k] = static_cast<uint8_t>((ctg.softmask[pos + k] << 3) | (sf[k] & 7u));
+                        dr[k] = static_cast<uint8_t>((ctg.rc_mask[pos + k] << 3) | (sr[k] & 7u));
                     }
                 }
                 pos += take;
