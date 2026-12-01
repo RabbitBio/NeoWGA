@@ -345,7 +345,7 @@ def ensure_p3_mini_built():
     print(f"[p3-mini] Dataset built in {time.perf_counter() - t0:.1f}s!", flush=True)
 
 
-def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False):
+def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev_identical_run=None):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     MINI_CACHE.mkdir(parents=True, exist_ok=True)
     if rebuild_cache:
@@ -377,16 +377,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False):
     subprocess.run(cmd, env=env, check=True)
     wga_wall = round(time.perf_counter() - t0, 3)
 
-    subprocess.run([str(BIN_BIO), str(MINI_BIO), str(MINI_CAC), str(maf_out), str(bio_json)], check=True)
-    val_out = subprocess.check_output(
-        [sys.executable, str(ROOT / "benchmarks" / "validate_maf.py"), str(MINI_SEQ), str(maf_out), "500"],
-        text=True,
-    )
-    val_json = json.loads(val_out)
-    assert val_json.get("errors", 0) == 0, f"MAF coordinate validation failed: {val_json}"
     st = json.load(open(stats_out))
-    bio = json.load(open(bio_json))
-
     h_maf = hashlib.sha256()
     with open(maf_out, "rb") as f_m:
         while True:
@@ -395,6 +386,20 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False):
                 break
             h_maf.update(blk)
     maf_sha256 = h_maf.hexdigest()
+
+    if prev_identical_run is not None and prev_identical_run.get("maf_sha256") == maf_sha256:
+        print(f"[SHA256 VERIFIED] {tag} MAF matches prior run ({maf_sha256}); reusing bio + MAF validation!", flush=True)
+        bio = prev_identical_run["bio"]
+        val_json = prev_identical_run["maf_val"]
+    else:
+        subprocess.run([str(BIN_BIO), str(MINI_BIO), str(MINI_CAC), str(maf_out), str(bio_json)], check=True)
+        val_out = subprocess.check_output(
+            [sys.executable, str(ROOT / "benchmarks" / "validate_maf.py"), str(MINI_SEQ), str(maf_out), "500"],
+            text=True,
+        )
+        val_json = json.loads(val_out)
+        assert val_json.get("coordinate_or_base_mismatches", 0) == 0, f"MAF coordinate validation failed: {val_json}"
+        bio = json.load(open(bio_json))
 
     for p in (maf_out, avmsa_out):
         if p.exists():
@@ -436,7 +441,7 @@ def main():
     out = {}
     if args.both:
         out["gpu"] = run_eval(f"{args.tag}_gpu", rebuild_cache=args.rebuild_cache, cpu_only=False)
-        out["cpu"] = run_eval(f"{args.tag}_cpu", rebuild_cache=False, cpu_only=True)
+        out["cpu"] = run_eval(f"{args.tag}_cpu", rebuild_cache=False, cpu_only=True, prev_identical_run=out["gpu"])
         print(f"\n[SHA256 Check] GPU MAF={out['gpu']['maf_sha256']}\n[SHA256 Check] CPU MAF={out['cpu']['maf_sha256']}", flush=True)
         assert out["gpu"]["maf_sha256"] == out["cpu"]["maf_sha256"], "GPU vs CPU MAF SHA256 MISMATCH!"
         print("[VERIFIED] 100% Bit-for-Bit Identical MAF between Multi-GPU and 72C AVX-512 CPU!", flush=True)

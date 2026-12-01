@@ -6,9 +6,10 @@ Verifies on both '+' and '-' strands that:
   2. `len(gapped.replace('-', '')) == size`.
   3. `srcSize` equals exact length of the original FASTA contig.
   4. For '+', `orig[start : start + size]` matches ungapped sequence 100%.
-  5. For '-', `revcomp(orig)[start : start + size]` (`start = srcSize - fwd_end`) matches ungapped sequence 100%.
+  5. For '-', `revcomp(orig[srcSize - start - size : srcSize - start])` (`== revcomp(orig)[start : start + size]`) matches ungapped sequence 100%.
 """
 
+import concurrent.futures
 import gzip
 import json
 import os
@@ -82,7 +83,7 @@ def validate_maf_against_genomes(maf_path: str, raw_genomes: dict, max_blocks: i
                     orig = raw_genomes[sp][ctg]
                     if len(orig) != src_sz:
                         raise AssertionError(f"srcSize mismatch on {src}: {len(orig)} vs {src_sz}")
-                    sub = orig[st : st + sz] if strand == "+" else revcomp(orig)[st : st + sz]
+                    sub = orig[st : st + sz] if strand == "+" else revcomp(orig[src_sz - st - sz : src_sz - st])
                     sub_norm = "".join(c if c in "ACGT" else "N" for c in sub)
                     if ungapped != sub_norm:
                         mismatches += 1
@@ -137,6 +138,7 @@ if __name__ == "__main__":
         maf_path = sys.argv[2]
         max_b = int(sys.argv[3]) if len(sys.argv) >= 4 else 0
         raw_db = {}
+        seq_entries = []
         with open(seqf_path) as sf:
             for ln in sf:
                 ln = ln.strip()
@@ -144,7 +146,10 @@ if __name__ == "__main__":
                     continue
                 parts = ln.split()
                 if len(parts) >= 2:
-                    raw_db[parts[0]] = load_fasta_dict(parts[1])
+                    seq_entries.append((parts[0], parts[1]))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, max(1, len(seq_entries)))) as ex:
+            for sp_name, fa_dict in zip((e[0] for e in seq_entries), ex.map(lambda e: load_fasta_dict(e[1]), seq_entries)):
+                raw_db[sp_name] = fa_dict
         print(json.dumps(validate_maf_against_genomes(maf_path, raw_db, max_b)))
     else:
         self_test_local()

@@ -130,9 +130,10 @@ def eval_config(tag: str, cpu_only: bool, gpu_list=None, prev_identical_run=None
     print(f"[SHA256] {tag} MAF SHA256 = {maf_sha}", flush=True)
 
     if prev_identical_run is not None and prev_identical_run["wga_stats"].get("maf_sha256") == maf_sha:
-        print(f"[SHA256 VERIFIED] {tag} MAF is 100% BIT-FOR-BIT IDENTICAL to prior run; reusing exact evaluation!", flush=True)
+        print(f"[SHA256 VERIFIED] {tag} MAF is 100% BIT-FOR-BIT IDENTICAL to prior run; reusing exact evaluation & MAF validation!", flush=True)
         bio_data = prev_identical_run["independent_biological_truth_vs_cactus"]
         cmp_data = prev_identical_run["vs_p3_cactus_orthology"]
+        val_data = prev_identical_run["maf_base_validation"]
     else:
         print(f"[BioEval] Evaluating {tag} vs p3 17.31h Cactus on official NCBI RefSeq + phastCons77way + RepeatMasker...", flush=True)
         subprocess.run([str(BIN_BIO), str(BIO_BIN), str(CAC_MAF), str(maf_out), str(bio_json)], check=True)
@@ -142,8 +143,10 @@ def eval_config(tag: str, cpu_only: bool, gpu_list=None, prev_identical_run=None
         subprocess.run([str(BIN_CMP), str(CAC_MAF), str(maf_out), str(cmp_json)], check=True)
         cmp_data = json.load(open(cmp_json))
 
-    v_out = subprocess.check_output([sys.executable, str(VAL_PY), str(SEQFILE), str(maf_out), "3000"], text=True)
-    val_data = json.loads(v_out)
+        print(f"[Validate] Verifying 3,000 MAF blocks on {tag}...", flush=True)
+        v_out = subprocess.check_output([sys.executable, str(VAL_PY), str(SEQFILE), str(maf_out), "3000"], text=True)
+        val_data = json.loads(v_out)
+        assert val_data.get("coordinate_or_base_mismatches", 0) == 0, f"MAF coordinate validation failed: {val_data}"
 
     for p in (maf_out, avmsa_out):
         if p.exists():

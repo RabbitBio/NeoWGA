@@ -2686,7 +2686,7 @@ inline MultiGenomeStats stream_build_and_export_maf_avmsa(
 
     std::sort(idx_entries.begin(), idx_entries.end(), [](const AvmsaIndexEntry& a, const AvmsaIndexEntry& b) {
         return std::tie(a.sp, a.ctg, a.fwd_start, a.fwd_end, a.maf_byte_offset) <
-               std::tie(a.sp, b.ctg, b.fwd_start, b.fwd_end, b.maf_byte_offset);
+               std::tie(b.sp, b.ctg, b.fwd_start, b.fwd_end, b.maf_byte_offset);
     });
 
     std::ofstream idx_out(out_avmsa_path, std::ios::binary);
