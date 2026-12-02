@@ -370,5 +370,283 @@
         "within_3bp_precision_pct": 19.4315
       }
     }
+  },
+  "NeoWGA_v3_1_CPU_16T": {
+    "stats": {
+      "software": "NeoWGA_v3.1",
+      "architecture": "ReferenceFree_PanPillar_LocusMST_POA_TransitiveRowStitch",
+      "backend": "CPU_AVX512",
+      "threads": 16,
+      "num_species": 10,
+      "clade_medoids": 10,
+      "sparse_synteny_edges": 45,
+      "all_pairs_edges_would_be": 45,
+      "peak_rss_mb": 204.7969,
+      "total_input_bp": 12501054,
+      "macro_corridors": 50,
+      "synteny_rooms": 68,
+      "rescued_short_contigs": 0,
+      "stitched_species_rows": 108,
+      "absorbed_patch_blocks": 12,
+      "timings_sec": {
+        "prep_cold_fasta_sec": 0.9169,
+        "load_avian3b_sec": 0.0,
+        "stage1_pan_pillar_partition_sec": 0.0411,
+        "stage2_3_locus_mst_poa_sec": 2.7451,
+        "export_nwa_maf_sec": 0.1379,
+        "core_wga_msa_sec": 2.7863,
+        "warm_end_to_end_sec": 2.9242,
+        "total_wall_sec": 3.8555
+      },
+      "msa_summary": {
+        "maf_blocks": 5401,
+        "total_alignment_columns": 1558469,
+        "conserved_columns": 994248,
+        "ultraconserved_elements_count": 13,
+        "ultraconserved_elements_bp": 2154,
+        "nwa_archive_mb": 5.688,
+        "maf_size_mb": 16.3147
+      },
+      "per_species_coverage": [
+        {
+          "name": "G1_chicken",
+          "total_bp": 1250342,
+          "contigs": 3,
+          "contig_n50": 798523,
+          "quality_weight": 0.7256,
+          "is_draft": false,
+          "aligned_bp": 1098289,
+          "aligned_mb": 1.0983,
+          "aligned_pct": 87.8391
+        },
+        {
+          "name": "G2_duck",
+          "total_bp": 1250831,
+          "contigs": 3,
+          "contig_n50": 798517,
+          "quality_weight": 0.7256,
+          "is_draft": false,
+          "aligned_bp": 1098079,
+          "aligned_mb": 1.0981,
+          "aligned_pct": 87.788
+        },
+        {
+          "name": "N1a_finch",
+          "total_bp": 1250932,
+          "contigs": 3,
+          "contig_n50": 798952,
+          "quality_weight": 0.7256,
+          "is_draft": false,
+          "aligned_bp": 1099167,
+          "aligned_mb": 1.0992,
+          "aligned_pct": 87.8678
+        },
+        {
+          "name": "N1b_tit",
+          "total_bp": 1251263,
+          "contigs": 3,
+          "contig_n50": 799307,
+          "quality_weight": 0.7257,
+          "is_draft": false,
+          "aligned_bp": 1099388,
+          "aligned_mb": 1.0994,
+          "aligned_pct": 87.8623
+        },
+        {
+          "name": "N1c_warbler_draft",
+          "total_bp": 1247642,
+          "contigs": 33,
+          "contig_n50": 38948,
+          "quality_weight": 0.3976,
+          "is_draft": true,
+          "aligned_bp": 1095509,
+          "aligned_mb": 1.0955,
+          "aligned_pct": 87.8064
+        },
+        {
+          "name": "N2a_peregrine",
+          "total_bp": 1250797,
+          "contigs": 3,
+          "contig_n50": 798678,
+          "quality_weight": 0.7256,
+          "is_draft": false,
+          "aligned_bp": 1099024,
+          "aligned_mb": 1.099,
+          "aligned_pct": 87.8659
+        },
+        {
+          "name": "N2b_saker",
+          "total_bp": 1250750,
+          "contigs": 3,
+          "contig_n50": 798584,
+          "quality_weight": 0.7256,
+          "is_draft": false,
+          "aligned_bp": 1098725,
+          "aligned_mb": 1.0987,
+          "aligned_pct": 87.8453
+        },
+        {
+          "name": "N3a_hummingbird",
+          "total_bp": 1252161,
+          "contigs": 3,
+          "contig_n50": 799821,
+          "quality_weight": 0.7257,
+          "is_draft": false,
+          "aligned_bp": 1102151,
+          "aligned_mb": 1.1022,
+          "aligned_pct": 88.0199
+        },
+        {
+          "name": "P1_ostrich",
+          "total_bp": 1248227,
+          "contigs": 3,
+          "contig_n50": 796125,
+          "quality_weight": 0.7252,
+          "is_draft": false,
+          "aligned_bp": 1095556,
+          "aligned_mb": 1.0956,
+          "aligned_pct": 87.769
+        },
+        {
+          "name": "P2_emu",
+          "total_bp": 1248109,
+          "contigs": 3,
+          "contig_n50": 795874,
+          "quality_weight": 0.7252,
+          "is_draft": false,
+          "aligned_bp": 1094148,
+          "aligned_mb": 1.0941,
+          "aligned_pct": 87.6645
+        }
+      ],
+      "clade_medoid_names": [
+        "N3a_hummingbird",
+        "N1b_tit",
+        "N1a_finch",
+        "N2a_peregrine",
+        "N2b_saker",
+        "G1_chicken",
+        "G2_duck",
+        "P1_ostrich",
+        "P2_emu",
+        "N1c_warbler_draft"
+      ]
+    },
+    "nwa_sha256": "3b9decc16c9c4d5e5cbb9096b67adc68dc5a26b35c67b5d9e264e623daa6cf26",
+    "shuffled_4t_nwa_sha256": "3b9decc16c9c4d5e5cbb9096b67adc68dc5a26b35c67b5d9e264e623daa6cf26",
+    "permutation_and_thread_invariant": true,
+    "maf_validation_all_blocks": {
+      "checked_blocks": 5401,
+      "checked_rows": 44786,
+      "minus_strand_rows": 4501,
+      "coordinate_or_base_mismatches": 0,
+      "sample_locus": "G1_chicken:ChrMacro:0-1"
+    },
+    "interval_ground_truth": {
+      "precision_orth_pct": 100.0,
+      "decoy_fdr_pct": 0.0,
+      "uce_recall_pct": 99.8,
+      "exon_codon_recall_pct": 99.7,
+      "exon_deep_90mya_recall_pct": 99.71,
+      "cnee_close_recall_pct": 99.72,
+      "cnee_inter_order_recall_pct": 99.87,
+      "cnee_deep_90mya_recall_pct": 99.86,
+      "cnee_micro_gc61_recall_pct": 99.83,
+      "cnee_draft_distant_recall_pct": 99.71,
+      "inversion_recall_pct": 99.46,
+      "clade_novel_recall_pct": 92.0
+    },
+    "alignathon_exact_column_pairs": {
+      "all_genome_columns": {
+        "true_homologous_pairs": 46133614,
+        "predicted_pairs": 46683469,
+        "exact_tp_pairs": 41537752,
+        "exact_precision_pct": 88.9774,
+        "exact_recall_pct": 90.0379,
+        "exact_f1_pct": 89.5045,
+        "within_3bp_precision_pct": 94.3073
+      },
+      "all_conserved_columns": {
+        "true_homologous_pairs": 3356873,
+        "predicted_pairs": 3390690,
+        "exact_tp_pairs": 3336547,
+        "exact_precision_pct": 98.4032,
+        "exact_recall_pct": 99.3945,
+        "exact_f1_pct": 98.8964,
+        "within_3bp_precision_pct": 98.6694
+      },
+      "uce_columns": {
+        "true_homologous_pairs": 367290,
+        "predicted_pairs": 369344,
+        "exact_tp_pairs": 366508,
+        "exact_precision_pct": 99.2322,
+        "exact_recall_pct": 99.7871,
+        "exact_f1_pct": 99.5088,
+        "within_3bp_precision_pct": 99.2365
+      },
+      "exon_all_columns": {
+        "true_homologous_pairs": 608691,
+        "predicted_pairs": 611438,
+        "exact_tp_pairs": 608489,
+        "exact_precision_pct": 99.5177,
+        "exact_recall_pct": 99.9668,
+        "exact_f1_pct": 99.7417,
+        "within_3bp_precision_pct": 99.5319
+      },
+      "exon_codon_pos12_columns": {
+        "true_homologous_pairs": 405794,
+        "predicted_pairs": 407588,
+        "exact_tp_pairs": 405617,
+        "exact_precision_pct": 99.5164,
+        "exact_recall_pct": 99.9564,
+        "exact_f1_pct": 99.7359,
+        "within_3bp_precision_pct": 99.5346
+      },
+      "exon_wobble_pos3_columns": {
+        "true_homologous_pairs": 202897,
+        "predicted_pairs": 203850,
+        "exact_tp_pairs": 202872,
+        "exact_precision_pct": 99.5202,
+        "exact_recall_pct": 99.9877,
+        "exact_f1_pct": 99.7534,
+        "within_3bp_precision_pct": 99.5266
+      },
+      "cnee_macro_columns": {
+        "true_homologous_pairs": 1667625,
+        "predicted_pairs": 1674669,
+        "exact_tp_pairs": 1656027,
+        "exact_precision_pct": 98.8868,
+        "exact_recall_pct": 99.3045,
+        "exact_f1_pct": 99.0952,
+        "within_3bp_precision_pct": 99.1848
+      },
+      "cnee_micro_gc61_columns": {
+        "true_homologous_pairs": 702611,
+        "predicted_pairs": 710613,
+        "exact_tp_pairs": 695745,
+        "exact_precision_pct": 97.9077,
+        "exact_recall_pct": 99.0228,
+        "exact_f1_pct": 98.4621,
+        "within_3bp_precision_pct": 98.4609
+      },
+      "inversion_columns": {
+        "true_homologous_pairs": 90333,
+        "predicted_pairs": 93143,
+        "exact_tp_pairs": 89273,
+        "exact_precision_pct": 95.8451,
+        "exact_recall_pct": 98.8266,
+        "exact_f1_pct": 97.313,
+        "within_3bp_precision_pct": 96.0491
+      },
+      "clade_novel_columns": {
+        "true_homologous_pairs": 10656,
+        "predicted_pairs": 24626,
+        "exact_tp_pairs": 9778,
+        "exact_precision_pct": 39.706,
+        "exact_recall_pct": 91.7605,
+        "exact_f1_pct": 55.4277,
+        "within_3bp_precision_pct": 39.7182
+      }
+    }
   }
 }

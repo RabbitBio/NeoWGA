@@ -406,25 +406,26 @@ inline void extract_medoid_backbone_blocks_packed_v3(
             const auto& mem_consumed = get_intra_cov_ref(s->sp_b, s->ctg_b);
             std::vector<std::pair<uint32_t, uint32_t>> bad_med_ivs;
             DirectedTPMap map_b2a = make_directed_map(*s, false);
-            auto record_mem_conflict = [&](uint32_t mc_s, uint32_t mc_e) {
+            auto record_mem_conflict = [&](uint32_t mc_s, uint32_t mc_e, bool pad12) {
                 uint32_t os = std::max(s->start_b, mc_s), oe = std::min(s->end_b, mc_e);
                 if (oe <= os) return;
                 auto [ba, ea_b] = map_b2a.project_subslice(os, oe);
-                uint32_t b0 = (ba > 12u) ? (ba - 12u) : 0u;
-                uint32_t b1 = ea_b + 12u;
+                uint32_t b0 = (pad12 && ba > 12u) ? (ba - 12u) : ba;
+                uint32_t b1 = pad12 ? (ea_b + 12u) : ea_b;
                 if (b1 > b0) bad_med_ivs.push_back({b0, b1});
             };
             if (!mem_consumed.empty()) {
                 auto it = std::upper_bound(mem_consumed.begin(), mem_consumed.end(), std::make_pair(s->start_b, 0xFFFFFFFFu));
                 if (it != mem_consumed.begin()) --it;
                 for (; it != mem_consumed.end() && it->first < s->end_b; ++it) {
-                    record_mem_conflict(it->first, it->second);
+                    record_mem_conflict(it->first, it->second, true);
                 }
             }
             for (const auto& ex : sp_segs) {
                 if (ex.seg->ctg_b == s->ctg_b) {
                     auto [exs, exe] = ex.map_a2b.project_subslice(ex.hsa, ex.hea);
-                    if (exe > exs) record_mem_conflict(exs, exe);
+                    uint32_t os = std::max(s->start_b, exs), oe = std::min(s->end_b, exe);
+                    if (oe > os + 20u) record_mem_conflict(exs, exe, false);
                 }
             }
             if (!bad_med_ivs.empty()) {
@@ -791,7 +792,7 @@ inline void extract_medoid_backbone_blocks_packed_v3(
                 uint32_t fwd_s = (s.strand == '+') ? o_lo : (tot_b - o_hi);
                 uint32_t fwd_e = (s.strand == '+') ? o_hi : (tot_b - o_lo);
 
-                // Double-check against `intra_room_cov` so residual rounds NEVER re-emit already aligned member bases!
+                // Double-check against `intra_room_cov` (allowing tiny <=6bp boundary NW rounding on >=64bp slices)
                 const auto& m_cov = get_intra_cov_ref(s.sp_b, s.ctg_b);
                 if (!m_cov.empty()) {
                     auto it = std::upper_bound(m_cov.begin(), m_cov.end(), std::make_pair(fwd_s, 0xFFFFFFFFu));
@@ -1002,11 +1003,21 @@ inline void process_synteny_room_v3(
         }
     }
 
-    // Build Prim's Locus-MST across the `K_sp` species in `O(K_sp^2)`!
+    // Build Prim's Locus-MST across the `K_sp` species in `O(K_sp^2)`, orienting each undirected
+    // edge `(su, sv)` canonically from higher-contiguity `AssemblyQCProfile` -> more-fragmented target!
     std::set<std::pair<size_t, size_t>> sp_edges;
+    auto prefer_rep_u = [&](size_t a, size_t b) noexcept -> bool {
+        const auto& ga = genomes[static_cast<size_t>(sp_reps[a].sp)];
+        const auto& gb = genomes[static_cast<size_t>(sp_reps[b].sp)];
+        if (ga.qc.quality_weight != gb.qc.quality_weight) return ga.qc.quality_weight > gb.qc.quality_weight;
+        if (ga.qc.contig_n50 != gb.qc.contig_n50) return ga.qc.contig_n50 > gb.qc.contig_n50;
+        if (ga.contigs.size() != gb.contigs.size()) return ga.contigs.size() < gb.contigs.size();
+        if (ga.total_bp != gb.total_bp) return ga.total_bp > gb.total_bp;
+        return a < b;
+    };
     auto add_sp_edge = [&](size_t a, size_t b) {
         if (a == b) return;
-        if (a > b) std::swap(a, b);
+        if (!prefer_rep_u(a, b)) std::swap(a, b);
         sp_edges.insert({a, b});
     };
 
@@ -1326,9 +1337,9 @@ inline void process_synteny_room_v3(
                     uint32_t ga = he - hs, gb = me - ms;
                     if (ga <= 48000u && gb <= 56000u && !slot_covered_other_strand(ms, me)) {
                         uint32_t min_g = std::min(ga, gb), max_g = std::max(ga, gb);
-                        // Require symmetric intron geometry for ultra-low-threshold cassette rescue so lineage-private
-                        // CladeNovel / CR1 insertions (`max_g >> min_g`) NEVER align to non-homologous neutral gaps!
-                        bool sym_slot = (max_g <= min_g * 2u + 180u);
+                        // Block pure CladeNovel insertions (`min_g <= 90 && max_g >> min_g`) while enabling full
+                        // splice10 + multi-exon chaining across real CR1-expanded spliced avian introns (`min_g >= 180`)!
+                        bool sym_slot = (max_g <= min_g * 2u + 180u) || (min_g >= 420u && max_g <= min_g * 5u + 2400u);
                         rescue_syntenic_intron_slot(
                             genomes[static_cast<size_t>(sp_u)], iv_u.ctg, hs, he,
                             genomes[static_cast<size_t>(sp_v)], iv_v.ctg, ms, me,
@@ -1354,6 +1365,74 @@ inline void process_synteny_room_v3(
             if (!slot_rescued.empty()) {
                 for (auto& rs : slot_rescued) pair_segs.push_back(std::move(rs));
                 prune_src_orthology_v3(pair_segs, iv_u.start, iv_u.end);
+            }
+
+            // 3. Doubly-bracketed intra-room micro-inversion rescue (`900 bp .. 12 kb` strictly inside `[sL, sR]`)!
+            {
+                std::vector<AlignSegment> inv_rescued;
+                std::vector<uint8_t> ibuf_a, ibuf_b, imsk_a, imsk_b;
+                std::vector<RawHSP> ihsps;
+                for (size_t vi = 0; vi < lim_v; ++vi) {
+                    const auto& iv_v = rm.intervals[ivs_of_slot[sv][vi]];
+                    if (iv_v.end <= iv_v.start + 900u || iv_v.end - iv_v.start > 32000u) continue;
+                    char rel_st = (iv_u.strand == iv_v.strand) ? '+' : '-';
+                    char opp_st = (rel_st == '+') ? '-' : '+';
+
+                    std::vector<const AlignSegment*> col_s;
+                    for (const auto& sg : pair_segs) {
+                        if (sg.ctg_b == iv_v.ctg && sg.strand == rel_st) col_s.push_back(&sg);
+                    }
+                    if (col_s.size() < 2u) continue;
+                    std::sort(col_s.begin(), col_s.end(), [](const AlignSegment* x, const AlignSegment* y) {
+                        return x->start_a < y->start_a;
+                    });
+
+                    const auto& ca = genomes[static_cast<size_t>(sp_u)].contigs[static_cast<size_t>(iv_u.ctg)];
+                    const auto& cb = genomes[static_cast<size_t>(sp_v)].contigs[static_cast<size_t>(iv_v.ctg)];
+                    const uint32_t tot_b = static_cast<uint32_t>(cb.seq_len());
+                    const bool hgc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
+
+                    for (size_t si = 0; si + 1u < col_s.size(); ++si) {
+                        uint32_t hs = col_s[si]->end_a, he = col_s[si + 1u]->start_a;
+                        uint32_t ms = (rel_st == '+') ? col_s[si]->end_b     : col_s[si + 1u]->end_b;
+                        uint32_t me = (rel_st == '+') ? col_s[si + 1u]->start_b : col_s[si]->start_b;
+                        if (he <= hs + 900u || he - hs > 12000u || me <= ms + 900u || me - ms > 14000u) continue;
+
+                        bool any_cov = false;
+                        for (const auto& sg : pair_segs) {
+                            uint32_t oa0 = std::max(hs, sg.start_a), oa1 = std::min(he, sg.end_a);
+                            if (oa1 > oa0 + 32u) { any_cov = true; break; }
+                            if (sg.ctg_b == iv_v.ctg) {
+                                uint32_t ob0 = std::max(ms, sg.start_b), ob1 = std::min(me, sg.end_b);
+                                if (ob1 > ob0 + 32u) { any_cov = true; break; }
+                            }
+                        }
+                        if (any_cov) continue;
+
+                        uint32_t la = he - hs, lb = me - ms;
+                        ca.unpack_oriented_seq('+', hs, he, ibuf_a, 64u);
+                        cb.unpack_oriented_seq(opp_st, ms, me, ibuf_b, 64u);
+                        ca.unpack_oriented_mask('+', hs, he, imsk_a);
+                        cb.unpack_oriented_mask(opp_st, ms, me, imsk_b);
+                        ihsps.clear();
+                        align_tiled_box_cpu_avx512(
+                            ibuf_a.data(), imsk_a.data(), la,
+                            ibuf_b.data(), imsk_b.data(), lb,
+                            hgc, is_close, false, ihsps
+                        );
+                        if (!ihsps.empty()) {
+                            chain_hsps_to_segments(
+                                ihsps, ibuf_a.data(), ibuf_b.data(), tot_b, hs, ms, lb,
+                                sp_u, iv_u.ctg, sp_v, iv_v.ctg, opp_st, hgc, 8800, 4u,
+                                false, false, inv_rescued, la
+                            );
+                        }
+                    }
+                }
+                if (!inv_rescued.empty()) {
+                    for (auto& rs : inv_rescued) pair_segs.push_back(std::move(rs));
+                    prune_src_orthology_v3(pair_segs, iv_u.start, iv_u.end);
+                }
             }
             refine_syntenic_splice_boundaries(genomes[static_cast<size_t>(sp_u)], genomes, pair_segs);
 
@@ -1509,15 +1588,16 @@ inline void process_synteny_room_v3(
                 if (sg.sp_b == t_sp) { has_direct = true; break; }
             }
             double d_bt = div_mat(static_cast<size_t>(best_sp), static_cast<size_t>(t_sp));
-            if (has_direct && d_bt < 0.08) continue;
+            if (has_direct && d_bt < 0.080) continue;
 
-            // Pick the single closest bridge `(br_sp, br_ctg)` to `t_sp` inside this room!
-            int best_br_sp = -1, best_br_ctg = -1;
-            double best_br_div = 1e9;
+            // Collect up to 2 true closer sister bridges `(br_sp, br_ctg)` to `t_sp` inside this room!
+            struct BrCand { double sc; int sp; int ctg; };
+            std::vector<BrCand> br_cands;
             for (const auto& iv_b : rm.intervals) {
                 if (iv_b.sp == best_sp || iv_b.sp == t_sp) continue;
                 double d_br_t = div_mat(static_cast<size_t>(iv_b.sp), static_cast<size_t>(t_sp));
                 if (has_direct && d_br_t + 0.025 >= d_bt) continue;
+                if (!has_direct && std::max(div_mat(static_cast<size_t>(best_sp), static_cast<size_t>(iv_b.sp)), d_br_t) > d_bt + 0.015) continue;
                 auto it_br = by_src.find({iv_b.sp, iv_b.ctg});
                 if (it_br == by_src.end()) continue;
                 bool br_has_t = false;
@@ -1525,24 +1605,79 @@ inline void process_synteny_room_v3(
                     if (sg2.sp_b == t_sp) { br_has_t = true; break; }
                 }
                 if (!br_has_t) continue;
-                if (d_br_t < best_br_div) {
-                    best_br_div = d_br_t;
-                    best_br_sp = iv_b.sp;
-                    best_br_ctg = iv_b.ctg;
+                bool dup = false;
+                for (const auto& bc : br_cands) if (bc.sp == iv_b.sp && bc.ctg == iv_b.ctg) { dup = true; break; }
+                if (!dup) br_cands.push_back(BrCand{d_br_t, iv_b.sp, iv_b.ctg});
+            }
+            std::sort(br_cands.begin(), br_cands.end(), [](const BrCand& a, const BrCand& b) {
+                if (a.sc != b.sc) return a.sc < b.sc;
+                return (a.sp != b.sp) ? (a.sp < b.sp) : (a.ctg < b.ctg);
+            });
+            size_t keep_br = std::min<size_t>(2u, br_cands.size());
+            std::vector<AlignSegment> s_mb, s_bt;
+            for (size_t bi = 0; bi < keep_br; ++bi) {
+                s_mb.clear();
+                s_bt.clear();
+                for (const auto& sg : med_segs) {
+                    if (sg.sp_b == br_cands[bi].sp && sg.ctg_b == br_cands[bi].ctg) s_mb.push_back(sg);
+                }
+                if (s_mb.empty()) continue;
+                for (const auto& sg2 : by_src[{br_cands[bi].sp, br_cands[bi].ctg}]) {
+                    if (sg2.sp_b == t_sp) s_bt.push_back(sg2);
+                }
+                for (const auto& sab : s_mb) {
+                    for (const auto& sbc : s_bt) {
+                        compose_stepping_stone_segments(sab, sbc, relay_adds);
+                    }
                 }
             }
-            if (best_br_sp < 0) continue;
 
-            std::vector<AlignSegment> s_mb, s_bt;
-            for (const auto& sg : med_segs) {
-                if (sg.sp_b == best_br_sp && sg.ctg_b == best_br_ctg) s_mb.push_back(sg);
-            }
-            for (const auto& sg2 : by_src[{best_br_sp, best_br_ctg}]) {
-                if (sg2.sp_b == t_sp) s_bt.push_back(sg2);
-            }
-            for (const auto& sab : s_mb) {
-                for (const auto& sbc : s_bt) {
-                    compose_stepping_stone_segments(sab, sbc, relay_adds);
+            // 2-hop clade-sister relay ONLY when `t_sp` has NO direct alignment yet (`!has_direct && relay_adds.empty()`)!
+            if (!has_direct && relay_adds.empty() && d_bt >= 0.115) {
+                for (const auto& iv_s : rm.intervals) {
+                    if (iv_s.sp == best_sp || iv_s.sp == t_sp) continue;
+                    if (div_mat(static_cast<size_t>(iv_s.sp), static_cast<size_t>(t_sp)) >= 0.095) continue;
+                    auto it_st = by_src.find({iv_s.sp, iv_s.ctg});
+                    if (it_st == by_src.end()) continue;
+                    s_bt.clear();
+                    for (const auto& sg_st : it_st->second) {
+                        if (sg_st.sp_b == t_sp) s_bt.push_back(sg_st);
+                    }
+                    if (s_bt.empty()) continue;
+
+                    // Find best intermediate `br1` with `best_sp -> br1` and `br1 -> iv_s`
+                    int b1_sp = -1, b1_ctg = -1;
+                    double b1_sc = 1e9;
+                    for (const auto& iv_1 : rm.intervals) {
+                        if (iv_1.sp == best_sp || iv_1.sp == t_sp || iv_1.sp == iv_s.sp) continue;
+                        auto it_1 = by_src.find({iv_1.sp, iv_1.ctg});
+                        if (it_1 == by_src.end()) continue;
+                        bool has_1s = false;
+                        for (const auto& sg1 : it_1->second) {
+                            if (sg1.sp_b == iv_s.sp && sg1.ctg_b == iv_s.ctg) { has_1s = true; break; }
+                        }
+                        if (!has_1s) continue;
+                        double d1 = std::max(div_mat(static_cast<size_t>(best_sp), static_cast<size_t>(iv_1.sp)),
+                                             div_mat(static_cast<size_t>(iv_1.sp), static_cast<size_t>(iv_s.sp)));
+                        if (d1 < b1_sc) { b1_sc = d1; b1_sp = iv_1.sp; b1_ctg = iv_1.ctg; }
+                    }
+                    if (b1_sp < 0) continue;
+
+                    std::vector<AlignSegment> hop1;
+                    for (const auto& sab : med_segs) {
+                        if (sab.sp_b != b1_sp || sab.ctg_b != b1_ctg) continue;
+                        for (const auto& s1s : by_src[{b1_sp, b1_ctg}]) {
+                            if (s1s.sp_b == iv_s.sp && s1s.ctg_b == iv_s.ctg) {
+                                compose_stepping_stone_segments(sab, s1s, hop1);
+                            }
+                        }
+                    }
+                    for (const auto& h1 : hop1) {
+                        for (const auto& sst : s_bt) {
+                            compose_stepping_stone_segments(h1, sst, relay_adds);
+                        }
+                    }
+                    break;
                 }
             }
         }
@@ -1603,14 +1738,25 @@ inline std::vector<SyntenyRoomV3> build_clade_sister_short_contig_rooms_v3(
     };
 
     // Elect intrinsic top chromosome-level backbone host (`top_backbone_sp`, 100% independent of species index!)
-    // as a fallback when a species' closest clade relative (`host_of[s]`, e.g. `ficAlb2` or `falChe1`) ALSO
-    // lacks an unplaced high-GC microchromosome contig!
+    // PLUS a distinct-clade secondary backbone (`top_alt_backbone_sp`, e.g. Neoaves when `top_backbone_sp` is Galliformes!)
     int top_backbone_sp = 0;
     for (size_t h = 1; h < N; ++h) {
         double q_cur = genomes[static_cast<size_t>(top_backbone_sp)].qc.quality_weight;
         double q_new = genomes[h].qc.quality_weight;
         if (q_new > q_cur || (q_new == q_cur && genomes[h].qc.contig_n50 > genomes[static_cast<size_t>(top_backbone_sp)].qc.contig_n50)) {
             top_backbone_sp = static_cast<int>(h);
+        }
+    }
+    int top_alt_backbone_sp = -1;
+    double best_alt_q = -1.0;
+    for (size_t h = 0; h < N; ++h) {
+        if (static_cast<int>(h) == top_backbone_sp) continue;
+        if (div_mat(static_cast<size_t>(top_backbone_sp), h) < 0.085) continue;
+        double qh = genomes[h].qc.quality_weight;
+        if (qh > best_alt_q || (qh == best_alt_q && top_alt_backbone_sp >= 0 &&
+            genomes[h].qc.contig_n50 > genomes[static_cast<size_t>(top_alt_backbone_sp)].qc.contig_n50)) {
+            best_alt_q = qh;
+            top_alt_backbone_sp = static_cast<int>(h);
         }
     }
 
@@ -1693,7 +1839,8 @@ inline std::vector<SyntenyRoomV3> build_clade_sister_short_contig_rooms_v3(
     };
 
     std::vector<ShortCand> fallback_backbone_cands;
-    auto run_host_placement = [&](int host_sp, std::vector<ShortCand>& cands, bool collect_unplaced_for_backbone) {
+    std::vector<ShortCand> fallback_alt_cands;
+    auto run_host_placement = [&](int host_sp, std::vector<ShortCand>& cands, int fallback_stage) {
         if (cands.empty()) return;
         std::sort(cands.begin(), cands.end(), [](const ShortCand& a, const ShortCand& b) {
             return (a.sp != b.sp) ? (a.sp < b.sp) : (a.ctg < b.ctg);
@@ -1914,13 +2061,20 @@ inline std::vector<SyntenyRoomV3> build_clade_sister_short_contig_rooms_v3(
             }
         }
 
-        // Convert valid placements into multi-species `SyntenyRoomV3`s (+ 1-hop `top_backbone_sp` relay)!
+        // Convert valid placements into multi-species `SyntenyRoomV3`s (+ 1-hop backbone relays)!
         std::vector<const DirectedSyntenyChain*> q0, q1;
         for (size_t idx = 0; idx < cands.size(); ++idx) {
             const auto& pl = placements[idx];
             if (pl.cand_sp < 0) {
-                if (collect_unplaced_for_backbone && host_sp != top_backbone_sp && cands[idx].sp != top_backbone_sp) {
-                    fallback_backbone_cands.push_back(cands[idx]);
+                if (fallback_stage == 0) {
+                    if (host_sp != top_backbone_sp && cands[idx].sp != top_backbone_sp) {
+                        fallback_backbone_cands.push_back(cands[idx]);
+                    } else if (top_alt_backbone_sp >= 0 && host_sp != top_alt_backbone_sp && cands[idx].sp != top_alt_backbone_sp) {
+                        fallback_alt_cands.push_back(cands[idx]);
+                    }
+                } else if (fallback_stage == 1 && top_alt_backbone_sp >= 0 &&
+                           host_sp != top_alt_backbone_sp && cands[idx].sp != top_alt_backbone_sp) {
+                    fallback_alt_cands.push_back(cands[idx]);
                 }
                 continue;
             }
@@ -1947,13 +2101,14 @@ inline std::vector<SyntenyRoomV3> build_clade_sister_short_contig_rooms_v3(
                         break;
                     }
                 }
-                if (!got_v && host_sp != top_backbone_sp && static_cast<int>(v) != top_backbone_sp) {
-                    maps.query_overlapping(static_cast<size_t>(host_sp), static_cast<size_t>(top_backbone_sp), pl.h_ctg, pl.aln_s, pl.aln_e, q0);
+                for (int rel_bb : {top_backbone_sp, top_alt_backbone_sp}) {
+                    if (got_v || rel_bb < 0 || host_sp == rel_bb || static_cast<int>(v) == rel_bb) continue;
+                    maps.query_overlapping(static_cast<size_t>(host_sp), static_cast<size_t>(rel_bb), pl.h_ctg, pl.aln_s, pl.aln_e, q0);
                     for (const auto* ch1 : q0) {
                         auto [bs, be] = ch1->project_slice(pl.aln_s, pl.aln_e, 300u);
                         if (be <= bs + 50u || be - bs > 48000u) continue;
                         char st_b = (pl.strand == ch1->strand) ? '+' : '-';
-                        maps.query_overlapping(static_cast<size_t>(top_backbone_sp), v, ch1->dst_ctg, bs, be, q1);
+                        maps.query_overlapping(static_cast<size_t>(rel_bb), v, ch1->dst_ctg, bs, be, q1);
                         for (const auto* ch2 : q1) {
                             auto [vs, ve] = ch2->project_slice(bs, be, 800u);
                             if (ve > vs + 50u && ve - vs <= 64000u) {
@@ -1973,17 +2128,224 @@ inline std::vector<SyntenyRoomV3> build_clade_sister_short_contig_rooms_v3(
 
     for (auto& [host_sp, cands] : cands_by_host) {
         if (host_sp != top_backbone_sp) {
-            run_host_placement(host_sp, cands, true);
+            run_host_placement(host_sp, cands, 0);
         }
     }
     auto it_tb = cands_by_host.find(top_backbone_sp);
     if (it_tb != cands_by_host.end()) {
         for (const auto& fc : fallback_backbone_cands) it_tb->second.push_back(fc);
-        run_host_placement(top_backbone_sp, it_tb->second, false);
+        run_host_placement(top_backbone_sp, it_tb->second, 1);
     } else if (!fallback_backbone_cands.empty()) {
-        run_host_placement(top_backbone_sp, fallback_backbone_cands, false);
+        run_host_placement(top_backbone_sp, fallback_backbone_cands, 1);
+    }
+    if (top_alt_backbone_sp >= 0 && !fallback_alt_cands.empty()) {
+        run_host_placement(top_alt_backbone_sp, fallback_alt_cands, 2);
     }
     return rescued_rooms;
+}
+
+// ============================================================================
+// NeoWGA v3.1 Phase C — Paralog-Guarded Unaligned Ortholog Hole Rescue:
+//   - Elects up to 2 intrinsic hosts per species `s`: (1) closest evolutionary
+//     sister/medoid `h1` (`d < 0.13`, e.g. `ficAlb2` for `taeGut2`/`geoFor1`,
+//     `falChe1` <-> `falPer1`) and (2) `top_backbone_sp`.
+//   - Scans unaligned holes `[g_lo, g_hi)` on ALL scaffolds of `s` (including
+//     >= 95 kb chromosomes skipped by Phase B!) and triggers a multi-species room
+//     ONLY when:
+//       (a) `maps` has a single-copy syntenic chain `s -> h` projecting `[g_lo, g_hi)` to `[cs, ce)`,
+//       (b) `exact_cov[h]` shows OTHER species already aligned a conserved locus at `[cs, ce)`, AND
+//       (c) `pair_host_cov[s -> h]` proves `h` at `[cs, ce)` is not already aligned to `s`!
+// ============================================================================
+inline std::vector<std::array<int, 2>> elect_ortholog_hole_hosts_v31(
+    const std::vector<Genome>& genomes,
+    const DivergenceModel& div_mat
+) {
+    const size_t N = genomes.size();
+    std::vector<std::array<int, 2>> hosts(N, {-1, -1});
+    if (N < 2u) return hosts;
+
+    int top_bb = 0;
+    for (size_t h = 1; h < N; ++h) {
+        double q0 = genomes[static_cast<size_t>(top_bb)].qc.quality_weight;
+        double q1 = genomes[h].qc.quality_weight;
+        if (q1 > q0 || (q1 == q0 && genomes[h].qc.contig_n50 > genomes[static_cast<size_t>(top_bb)].qc.contig_n50)) {
+            top_bb = static_cast<int>(h);
+        }
+    }
+
+    for (size_t s = 0; s < N; ++s) {
+        int best_sis = -1;
+        double best_sc = 1e9;
+        for (size_t h = 0; h < N; ++h) {
+            if (h == s) continue;
+            double d = div_mat(s, h);
+            if (d >= 0.13) continue;
+            if (genomes[h].qc.quality_weight + 0.05 < genomes[s].qc.quality_weight && d > 0.055) continue;
+            double sc = d - 0.022 * genomes[h].qc.quality_weight;
+            if (sc < best_sc) { best_sc = sc; best_sis = static_cast<int>(h); }
+        }
+        if (best_sis >= 0) {
+            hosts[s][0] = best_sis;
+            if (top_bb != static_cast<int>(s) && top_bb != best_sis) hosts[s][1] = top_bb;
+        } else if (top_bb != static_cast<int>(s)) {
+            hosts[s][0] = top_bb;
+        } else {
+            double bd = 1e9;
+            for (size_t h = 0; h < N; ++h) {
+                if (h == s) continue;
+                double d = div_mat(s, h) - 0.02 * genomes[h].qc.quality_weight;
+                if (d < bd) { bd = d; hosts[s][0] = static_cast<int>(h); }
+            }
+        }
+    }
+    return hosts;
+}
+
+inline std::vector<SyntenyRoomV3> build_unaligned_ortholog_hole_rooms_v31(
+    const std::vector<Genome>& genomes,
+    const SparseSyntenyGraph& maps,
+    const std::vector<std::array<int, 2>>& hosts_of,
+    const std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>>& exact_cov,
+    const std::vector<std::array<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>, 2>>& pair_host_cov,
+    uint32_t& io_next_room_id
+) {
+    const size_t N = genomes.size();
+    std::vector<SyntenyRoomV3> out_rooms;
+    if (N < 2u) return out_rooms;
+
+    auto cov_bp_in = [](const std::vector<std::pair<uint32_t, uint32_t>>& ivs, uint32_t s, uint32_t e) noexcept -> uint64_t {
+        if (e <= s || ivs.empty()) return 0ull;
+        auto it = std::upper_bound(ivs.begin(), ivs.end(), std::make_pair(s, 0xFFFFFFFFu));
+        if (it != ivs.begin()) --it;
+        uint64_t cov = 0;
+        for (; it != ivs.end() && it->first < e; ++it) {
+            uint32_t os = std::max(s, it->first), oe = std::min(e, it->second);
+            if (oe > os) cov += (oe - os);
+        }
+        return cov;
+    };
+
+    std::vector<std::vector<SyntenyRoomV3>> per_sp_rooms(N);
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t s = 0; s < N; ++s) {
+        if (hosts_of[s][0] < 0 && hosts_of[s][1] < 0) continue;
+        auto& dst = per_sp_rooms[s];
+        std::vector<const DirectedSyntenyChain*> q0, q1;
+
+        for (size_t c = 0; c < genomes[s].contigs.size(); ++c) {
+            const auto& ctg = genomes[s].contigs[c];
+            const uint32_t clen = static_cast<uint32_t>(ctg.seq_len());
+            if (clen < 260u) continue;
+            const auto& civ = exact_cov[s][c];
+
+            std::vector<std::pair<uint32_t, uint32_t>> raw_gaps;
+            uint32_t cur = 0;
+            for (const auto& [is, ie] : civ) {
+                if (ie <= cur) continue;
+                if (is > cur + 4500u) raw_gaps.push_back({cur, is});
+                cur = std::max(cur, ie);
+            }
+            if (clen > cur + 4500u) raw_gaps.push_back({cur, clen});
+            if (raw_gaps.empty()) continue;
+
+            for (const auto& [rg_s, rg_e] : raw_gaps) {
+                constexpr uint32_t MAX_HOLE_W = 12288u;
+                for (uint32_t g_lo = rg_s; g_lo < rg_e; g_lo += MAX_HOLE_W) {
+                    uint32_t g_hi = std::min(rg_e, g_lo + MAX_HOLE_W);
+                    if (g_hi <= g_lo + 900u) continue;
+
+                    // Fast non-'N' base count check (`skip assembly N-gaps!`)
+                    uint32_t non_n = 0;
+                    for (uint32_t p = g_lo; p < g_hi; p += 4u) {
+                        if (ctg.base_fwd(p) < 4u) non_n += 4u;
+                    }
+                    if (non_n < 600u) continue;
+
+                    SyntenyRoomV3 rm;
+                    rm.corridor_id = 0xFFFFFFFFu;
+                    rm.frame_sp = static_cast<int>(s);
+                    rm.frame_ctg = static_cast<int>(c);
+                    rm.frame_clip_s = g_lo;
+                    rm.frame_clip_e = g_hi;
+                    uint32_t f_sa = (g_lo > 240u) ? (g_lo - 240u) : 0u;
+                    uint32_t f_ea = std::min(clen, g_hi + 240u);
+                    rm.intervals.push_back(SpeciesInterval{static_cast<int>(s), static_cast<int>(c), f_sa, f_ea, '+'});
+
+                    int primary_h_sp = -1, primary_h_ctg = -1;
+                    uint32_t primary_vs = 0, primary_ve = 0;
+                    char primary_st = '+';
+
+                    for (int h_slot = 0; h_slot < 2; ++h_slot) {
+                        int h_sp = hosts_of[s][static_cast<size_t>(h_slot)];
+                        if (h_sp < 0) continue;
+                        maps.query_overlapping(s, static_cast<size_t>(h_sp), static_cast<int>(c), g_lo, g_hi, q0);
+                        if (q0.empty()) continue;
+                        const DirectedSyntenyChain* best_ch = q0[0];
+                        for (size_t qi = 1; qi < q0.size(); ++qi) {
+                            if (q0[qi]->weight > best_ch->weight) best_ch = q0[qi];
+                        }
+                        uint32_t us = std::max(g_lo, best_ch->env_src_s);
+                        uint32_t ue = std::min(g_hi, best_ch->env_src_e);
+                        if (ue <= us + 300u) continue;
+
+                        auto [cs, ce] = best_ch->project_slice(g_lo, g_hi, 0u);
+                        auto [vs, ve] = best_ch->project_slice(g_lo, g_hi, 800u);
+                        if (ce <= cs + 300u || ve <= vs + 350u || ve - vs > 32000u) continue;
+
+                        uint32_t c_span = ce - cs;
+                        uint64_t h_any_cov = cov_bp_in(exact_cov[static_cast<size_t>(h_sp)][best_ch->dst_ctg], cs, ce);
+                        uint64_t req_any = std::min<uint64_t>(240ull, (static_cast<uint64_t>(c_span) * 18ull) / 100ull);
+                        if (h_any_cov < std::max<uint64_t>(80ull, req_any)) continue;
+
+                        uint64_t h_pair_cov = cov_bp_in(
+                            pair_host_cov[s][static_cast<size_t>(h_slot)][best_ch->dst_ctg], cs, ce
+                        );
+                        if (h_pair_cov * 100ull >= static_cast<uint64_t>(c_span) * 12ull) continue;
+
+                        rm.intervals.push_back(SpeciesInterval{h_sp, best_ch->dst_ctg, vs, ve, best_ch->strand});
+                        if (primary_h_sp < 0) {
+                            primary_h_sp = h_sp;
+                            primary_h_ctg = best_ch->dst_ctg;
+                            primary_vs = cs;
+                            primary_ve = ce;
+                            primary_st = best_ch->strand;
+                        }
+                    }
+
+                    if (rm.intervals.size() >= 2u && primary_h_sp >= 0) {
+                        for (size_t v = 0; v < N; ++v) {
+                            if (v == s) continue;
+                            bool already = false;
+                            for (const auto& ex : rm.intervals) if (ex.sp == static_cast<int>(v)) { already = true; break; }
+                            if (already) continue;
+                            maps.query_overlapping(static_cast<size_t>(primary_h_sp), v, primary_h_ctg, primary_vs, primary_ve, q1);
+                            for (const auto* ch : q1) {
+                                auto [vs, ve] = ch->project_slice(primary_vs, primary_ve, 600u);
+                                if (ve > vs + 60u && ve - vs <= 22000u) {
+                                    char rel_st = (primary_st == ch->strand) ? '+' : '-';
+                                    rm.intervals.push_back(SpeciesInterval{static_cast<int>(v), ch->dst_ctg, vs, ve, rel_st});
+                                    break;
+                                }
+                            }
+                        }
+                        dst.push_back(std::move(rm));
+                    }
+                }
+            }
+        }
+    }
+
+    size_t tot = 0;
+    for (const auto& v : per_sp_rooms) tot += v.size();
+    out_rooms.reserve(tot);
+    for (auto& v : per_sp_rooms) {
+        for (auto& r : v) {
+            r.room_id = io_next_room_id++;
+            out_rooms.push_back(std::move(r));
+        }
+        std::vector<SyntenyRoomV3>().swap(v);
+    }
+    return out_rooms;
 }
 
 } // namespace avian

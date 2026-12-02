@@ -550,17 +550,27 @@ static int cmd_run(int argc, char** argv) {
               << std::fixed << std::setprecision(2) << synteny_sec << "s" << std::endl;
 
     // 3. Stage 2 & 3: Macro-Corridor Streaming `Locus-MST` + Residual Peeling POA -> `.nwa`!
-    std::string out_nwa  = out_prefix + ".nwa";
-    std::string out_maf  = out_prefix + ".maf";
-    std::string out_json = out_prefix + ".stats.json";
+    std::string out_nwa     = out_prefix + ".nwa";
+    std::string pre_nwa     = out_prefix + ".nwa.pre";
+    std::string out_maf     = out_prefix + ".maf";
+    std::string out_json    = out_prefix + ".stats.json";
 
-    avian::NwaArchiveStreamingWriter nwa_writer(out_nwa, genomes);
+    avian::NwaArchiveStreamingWriter nwa_writer(pre_nwa, genomes, false);
 
     std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> exact_cov(N);
     std::vector<std::vector<size_t>> cov_next_cap(N);
     for (size_t s = 0; s < N; ++s) {
         exact_cov[s].resize(genomes[s].contigs.size());
         cov_next_cap[s].assign(genomes[s].contigs.size(), 4096u);
+    }
+
+    auto hole_hosts = avian::elect_ortholog_hole_hosts_v31(genomes, div_mat);
+    std::vector<std::array<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>, 2>> pair_host_cov(N);
+    for (size_t s = 0; s < N; ++s) {
+        for (size_t sl = 0; sl < 2u; ++sl) {
+            int h_sp = hole_hosts[s][sl];
+            if (h_sp >= 0) pair_host_cov[s][sl].resize(genomes[static_cast<size_t>(h_sp)].contigs.size());
+        }
     }
 
     auto compact_iv_vec = [](std::vector<std::pair<uint32_t, uint32_t>>& ivs) {
@@ -621,6 +631,20 @@ static int cmd_run(int argc, char** argv) {
                     if (civ.size() >= cov_next_cap[static_cast<size_t>(r.sp)][static_cast<size_t>(r.ctg)]) {
                         compact_iv_vec(civ);
                         cov_next_cap[static_cast<size_t>(r.sp)][static_cast<size_t>(r.ctg)] = std::max<size_t>(4096u, civ.size() * 2u);
+                    }
+                }
+                for (const auto& rs : rec.rows) {
+                    const auto& hh = hole_hosts[static_cast<size_t>(rs.sp)];
+                    for (size_t sl = 0; sl < 2u; ++sl) {
+                        int h_sp = hh[sl];
+                        if (h_sp < 0) continue;
+                        for (const auto& rh : rec.rows) {
+                            if (rh.sp == h_sp) {
+                                pair_host_cov[static_cast<size_t>(rs.sp)][sl][static_cast<size_t>(rh.ctg)]
+                                    .push_back({rh.fwd_start, rh.fwd_end});
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -699,26 +723,37 @@ static int cmd_run(int argc, char** argv) {
     }
     std::vector<avian::SyntenyRoomV3>().swap(rescued_rooms);
 
+    // Phase C: Paralog-Guarded Unaligned Ortholog Hole Rescue across >= 95 kb scaffolds!
+    auto t_c0 = std::chrono::steady_clock::now();
+    for (size_t s = 0; s < N; ++s) {
+        for (auto& ivs : exact_cov[s]) compact_iv_vec(ivs);
+        for (size_t sl = 0; sl < 2u; ++sl) {
+            for (auto& ivs : pair_host_cov[s][sl]) compact_iv_vec(ivs);
+        }
+    }
+    const ExactCovVec3 phase_c_cov = exact_cov;
+    auto hole_rooms = avian::build_unaligned_ortholog_hole_rooms_v31(
+        genomes, maps, hole_hosts, phase_c_cov, pair_host_cov, next_room_id
+    );
+    size_t n_rescued_holes = hole_rooms.size();
+    synteny_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_c0).count();
+    for (size_t ro = 0; ro < hole_rooms.size(); ro += 2048u) {
+        size_t re = std::min(hole_rooms.size(), ro + 2048u);
+        std::vector<avian::SyntenyRoomV3> hchunk(
+            std::make_move_iterator(hole_rooms.begin() + static_cast<ptrdiff_t>(ro)),
+            std::make_move_iterator(hole_rooms.begin() + static_cast<ptrdiff_t>(re))
+        );
+        absorb_and_stream_rooms(hchunk, phase_c_cov);
+    }
+    std::vector<avian::SyntenyRoomV3>().swap(hole_rooms);
+    std::vector<std::array<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>, 2>>().swap(pair_host_cov);
+    n_rescued_short += n_rescued_holes;
+
     maps = avian::SparseSyntenyGraph{};
     for (auto& g : genomes) {
         for (auto& c : g.contigs) c.softmask.free_memory();
     }
-#if defined(__GLIBC__)
-    ::malloc_trim(0);
-#endif
-
-    auto t_fin0 = std::chrono::steady_clock::now();
-    uint64_t nwa_bytes = nwa_writer.finalize();
-    uint64_t maf_bytes = 0;
-    if (!nwa_only) {
-        avian::MappedNwaArchive nwa_rd(out_nwa);
-        auto exp_st = avian::export_nwa_by_ref(nwa_rd, proj_ref_sp.empty() ? "any" : proj_ref_sp, out_maf);
-        maf_bytes = exp_st.out_bytes;
-    }
-    export_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_fin0).count();
-    auto t_end = std::chrono::steady_clock::now();
-
-    // Compute exact per-species aligned bp from `exact_cov`
+    // Compute exact per-species aligned bp from `exact_cov`, then free `exact_cov` before `.nwa` reconciliation!
     std::vector<uint64_t> sp_aligned_bp(N, 0ull);
     std::vector<double> sp_aligned_pct(N, 0.0);
     for (size_t s = 0; s < N; ++s) {
@@ -732,6 +767,31 @@ static int cmd_run(int argc, char** argv) {
             ? (100.0 * static_cast<double>(cov) / static_cast<double>(genomes[s].total_bp))
             : 0.0;
     }
+    ExactCovVec3().swap(exact_cov);
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
+#endif
+
+    auto t_fin0 = std::chrono::steady_clock::now();
+    (void)nwa_writer.finalize();
+    auto stitch_st = avian::reconcile_and_stitch_nwa_archive(pre_nwa, out_nwa, &genomes);
+    std::remove(pre_nwa.c_str());
+
+    uint64_t nwa_bytes = stitch_st.nwa_bytes;
+    total_maf_blocks = stitch_st.final_blocks;
+    total_aln_cols   = stitch_st.final_aln_cols;
+    total_cons_cols  = stitch_st.final_cons_cols;
+    total_uce_cnt    = stitch_st.final_uce_cnt;
+    total_uce_bp     = stitch_st.final_uce_bp;
+
+    uint64_t maf_bytes = 0;
+    if (!nwa_only) {
+        avian::MappedNwaArchive nwa_rd(out_nwa);
+        auto exp_st = avian::export_nwa_by_ref(nwa_rd, proj_ref_sp.empty() ? "any" : proj_ref_sp, out_maf);
+        maf_bytes = exp_st.out_bytes;
+    }
+    export_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_fin0).count();
+    auto t_end = std::chrono::steady_clock::now();
 
     double core_wga_sec = synteny_sec + room_poa_sec;
     double warm_e2e_sec = load_bdl_sec + core_wga_sec + export_sec;
@@ -747,8 +807,8 @@ static int cmd_run(int argc, char** argv) {
     std::ofstream js(out_json);
     js << std::fixed << std::setprecision(4)
        << "{\n"
-       << "  \"software\": \"NeoWGA_v3.0\",\n"
-       << "  \"architecture\": \"ReferenceFree_PanPillar_LocusMST_POA\",\n"
+       << "  \"software\": \"NeoWGA_v3.1\",\n"
+       << "  \"architecture\": \"ReferenceFree_PanPillar_LocusMST_POA_TransitiveRowStitch\",\n"
        << "  \"backend\": \"CPU_AVX512\",\n"
        << "  \"threads\": " << threads << ",\n"
        << "  \"num_species\": " << N << ",\n"
@@ -760,6 +820,8 @@ static int cmd_run(int argc, char** argv) {
        << "  \"macro_corridors\": " << corridors.size() << ",\n"
        << "  \"synteny_rooms\": " << total_rooms_run << ",\n"
        << "  \"rescued_short_contigs\": " << n_rescued_short << ",\n"
+       << "  \"stitched_species_rows\": " << stitch_st.stitched_rows << ",\n"
+       << "  \"absorbed_patch_blocks\": " << stitch_st.absorbed_blocks << ",\n"
        << "  \"timings_sec\": {\n"
        << "    \"prep_cold_fasta_sec\": " << prep_new_sec << ",\n"
        << "    \"load_avian3b_sec\": " << load_bdl_sec << ",\n"
@@ -799,14 +861,15 @@ static int cmd_run(int argc, char** argv) {
     js << "]\n}\n";
     js.close();
 
-    std::cout << "\n================ NeoWGA v3.0 Reference-Free Summary (" << N << " Species, "
+    std::cout << "\n================ NeoWGA v3.1 Reference-Free Summary (" << N << " Species, "
               << std::fixed << std::setprecision(2) << (total_input_bp / 1e6) << " Mb) ================\n"
               << "  Core WGA+POA Time : " << core_wga_sec << "s (Partition=" << synteny_sec
-              << "s, LocusMST+POA=" << room_poa_sec << "s, Export=" << export_sec
+              << "s, LocusMST+POA=" << room_poa_sec << "s, Stitch+Export=" << export_sec
               << "s) | Peak RSS=" << peak_rss_mb << " MB\n"
               << "  Pan-Pillar Graph  : " << n_sparse_edges << " edges (" << n_medoids
               << " Backbone Medoids), " << corridors.size() << " Corridors -> " << total_rooms_run
-              << " Rooms (+" << n_rescued_short << " short draft contigs)\n"
+              << " Rooms (+" << n_rescued_short << " short contigs, +" << stitch_st.stitched_rows
+              << " stitched rows, -" << stitch_st.absorbed_blocks << " absorbed blocks)\n"
               << "  Archive Output    : " << total_maf_blocks << " blocks -> " << (nwa_bytes / 1e6)
               << " MB .nwa" << (nwa_only ? "" : (" + " + std::to_string(maf_bytes / 1e6) + " MB .maf")) << "\n"
               << "  Conserved Columns : " << total_cons_cols << " / " << total_aln_cols

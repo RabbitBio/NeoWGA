@@ -239,10 +239,32 @@ inline SparseSyntenyGraph build_v3_pan_synteny_graph(
 
     std::sort(edge_keys.begin(), edge_keys.end());
     edge_keys.erase(std::unique(edge_keys.begin(), edge_keys.end()), edge_keys.end());
+    auto eff_n50_of = [&](size_t s) noexcept -> uint64_t {
+        uint64_t n50 = bundles[s].genome.qc.contig_n50;
+        if (n50 > 0ull) return n50;
+        return bundles[s].genome.total_bp / std::max<size_t>(1u, bundles[s].genome.contigs.size());
+    };
+    auto prefer_as_primary_u = [&](size_t a, size_t b) noexcept -> bool {
+        double qa = bundles[a].genome.qc.quality_weight;
+        double qb = bundles[b].genome.qc.quality_weight;
+        if (qa != qb) return qa > qb;
+        uint64_t na = eff_n50_of(a), nb = eff_n50_of(b);
+        if (na != nb) return na > nb;
+        if (bundles[a].genome.contigs.size() != bundles[b].genome.contigs.size()) {
+            return bundles[a].genome.contigs.size() < bundles[b].genome.contigs.size();
+        }
+        if (bundles[a].genome.total_bp != bundles[b].genome.total_bp) {
+            return bundles[a].genome.total_bp > bundles[b].genome.total_bp;
+        }
+        return bundles[a].genome.name < bundles[b].genome.name;
+    };
     std::vector<std::pair<size_t, size_t>> pair_list;
     pair_list.reserve(edge_keys.size());
     for (uint64_t ek : edge_keys) {
-        pair_list.push_back({static_cast<size_t>(ek >> 32), static_cast<size_t>(ek & 0xFFFFFFFFull)});
+        size_t a = static_cast<size_t>(ek >> 32);
+        size_t b = static_cast<size_t>(ek & 0xFFFFFFFFull);
+        if (!prefer_as_primary_u(a, b)) std::swap(a, b);
+        pair_list.push_back({a, b});
     }
 
     const size_t P = pair_list.size();
@@ -1280,7 +1302,9 @@ inline std::vector<SyntenyRoomV3> materialize_corridor_rooms_v3(
                         if (tot_fp >= 40ull && ov_fp * 100ull >= tot_fp * 68ull) return;
                     }
 
-                    const bool multi_scaf = (genomes[static_cast<size_t>(v_sp)].contigs.size() >= 30u || genomes[static_cast<size_t>(v_sp)].is_draft);
+                    const bool multi_scaf = (genomes[static_cast<size_t>(v_sp)].contigs.size() >= 20u ||
+                                             genomes[static_cast<size_t>(v_sp)].qc.contig_n50 < 2000000ull ||
+                                             genomes[static_cast<size_t>(v_sp)].is_draft);
                     const size_t max_same = multi_scaf ? ((vst == '+') ? 8u : 4u) : 2u;
                     if (same_strand_cnt < max_same && v_ivs.size() < 10u) {
                         v_ivs.push_back(SpeciesInterval{v_sp, v_ctg, vs, ve, vst});
@@ -1317,7 +1341,7 @@ inline std::vector<SyntenyRoomV3> materialize_corridor_rooms_v3(
                             auto p2 = ch0->project_slice(us, ue, MEM_PAD);
                             cs = p0.first; ce = p0.second; vs = p2.first; ve = p2.second;
                         }
-                        bool dst_has_ngap = genomes[v].is_draft && (ce > cs) &&
+                        bool dst_has_ngap = (ce > cs) &&
                             genomes[v].contigs[ch0->dst_ctg].packed_seq.has_n_run(cs, ce, 80u);
                         tmp_fp.clear();
                         if (cue > cus && !dst_has_ngap) {
