@@ -348,7 +348,7 @@ def ensure_p3_mini_built():
     print(f"[p3-mini] Dataset built in {time.perf_counter() - t0:.1f}s!", flush=True)
 
 
-def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev_identical_run=None):
+def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev_identical_run=None, keep_nwa: bool = False):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     MINI_CACHE.mkdir(parents=True, exist_ok=True)
     if rebuild_cache:
@@ -405,7 +405,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
         assert val_json.get("coordinate_or_base_mismatches", 0) == 0, f"MAF coordinate validation failed: {val_json}"
         bio = json.load(open(bio_json))
 
-    for p in (maf_out, avmsa_out, nwa_out):
+    for p in ((maf_out, avmsa_out) if keep_nwa else (maf_out, avmsa_out, nwa_out)):
         if p.exists():
             p.unlink()
 
@@ -440,6 +440,7 @@ def main():
     ap.add_argument("--rebuild-cache", action="store_true")
     ap.add_argument("--both", action="store_true", help="Run both GPU and CPU")
     ap.add_argument("--cpu-only", action="store_true")
+    ap.add_argument("--keep-nwa", action="store_true")
     args = ap.parse_args()
 
     ensure_p3_mini_built()
@@ -451,7 +452,7 @@ def main():
         assert out["gpu"]["maf_sha256"] == out["cpu"]["maf_sha256"], "GPU vs CPU MAF SHA256 MISMATCH!"
         print("[VERIFIED] 100% Bit-for-Bit Identical MAF between Multi-GPU and 72C AVX-512 CPU!", flush=True)
     else:
-        out["run"] = run_eval(args.tag, rebuild_cache=args.rebuild_cache, cpu_only=args.cpu_only)
+        out["run"] = run_eval(args.tag, rebuild_cache=args.rebuild_cache, cpu_only=args.cpu_only, keep_nwa=args.keep_nwa)
 
     summary_path = OUT_DIR / f"{args.tag}_summary.json"
     with open(summary_path, "w") as f:

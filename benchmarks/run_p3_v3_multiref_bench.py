@@ -291,7 +291,7 @@ def run_full_benchmark(threads: int = 144, rebuild_cache: bool = False, skip_v25
         cac_agg = bio_data["Progressive_Cactus_v4_0_0_17h"]["overall_9species_aggregate"]
         neo_agg = bio_data["AvianWGA"]["overall_9species_aggregate"]
         print(
-            f"[v3.0 BioEval --ref {ref}] Export={exp_sec:.2f}s | "
+            f"[v3.1 BioEval --ref {ref}] Export={exp_sec:.2f}s | "
             f"1-to-1 Genes: NeoWGA={neo_agg['strict_1to1_gene_recall_pct']:.2f}% vs Cactus={cac_agg['strict_1to1_gene_recall_pct']:.2f}% | "
             f"CDS: NeoWGA={neo_agg['strict_1to1_cds_recall_pct']:.2f}% vs Cactus={cac_agg['strict_1to1_cds_recall_pct']:.2f}% | "
             f"FDR: NeoWGA={neo_agg['paralog_gene_fdr_pct']:.3f}% vs Cactus={cac_agg['paralog_gene_fdr_pct']:.3f}% | "
@@ -308,11 +308,15 @@ def run_full_benchmark(threads: int = 144, rebuild_cache: bool = False, skip_v25
     # 5. Optional Head-to-Head NeoWGA v2.5 (`--v25`) Multi-Viewpoint Baseline on Exact Same `p3` Hardware!
     final_json = ROOT / "results" / "p3_v3_multiref_vs_cactus.json"
     v25_result = None
-    if skip_v25 and final_json.exists():
+    v30_baseline = None
+    if final_json.exists():
         try:
-            v25_result = json.load(open(final_json)).get("neowga_v2_5")
+            prev_doc = json.load(open(final_json))
+            if skip_v25:
+                v25_result = prev_doc.get("neowga_v2_5")
+            v30_baseline = prev_doc.get("neowga_v3_0")
         except Exception:
-            v25_result = None
+            pass
     if not skip_v25:
         CACHE2_D.mkdir(parents=True, exist_ok=True)
         v25_prefix = OUT_D / "neowga_v25"
@@ -369,25 +373,27 @@ def run_full_benchmark(threads: int = 144, rebuild_cache: bool = False, skip_v25
             "viewpoints": v25_views,
         }
 
+    v31_entry = {
+        "prep_avian3b": prep3_info,
+        "nwa_archive_mb": v3_nwa_mb,
+        "nwa_sha256": v3_nwa_sha,
+        "shuffled_order_72t_nwa_sha256": shuf_sha,
+        "shuffled_order_72t_wall_sec": shuf_wall,
+        "shuffled_order_72t_peak_rss_mb": shuf_stats["peak_rss_mb"],
+        "permutation_and_thread_invariant": (v3_nwa_sha == shuf_sha),
+        "wga_stats": v3_stats,
+        "random_locus_queries": query_bench,
+        "vs_cactus_orthology_galGal6": v3_orth_gal,
+        "viewpoints": v3_viewpoints,
+    }
     summary = {
-        "benchmark": "NeoWGA_v3_0_vs_v2_5_vs_Progressive_Cactus_v4_0_0_MultiViewpoint_10Birds_p3",
+        "benchmark": "NeoWGA_v3_1_vs_v3_0_vs_v2_5_vs_Progressive_Cactus_v4_0_0_MultiViewpoint_10Birds_p3",
         "hardware": "p3 (2x Intel Xeon Platinum 8373C 72C/144T AVX-512, 250 GiB RAM, Pure CPU)",
         "progressive_cactus_v4_0_0_p3_wall_sec": 62308.0,
         "progressive_cactus_hal_mb": round(HAL_PATH.resolve().stat().st_size / 1e6, 2),
         "cactus_multiref_exports": cac_info,
-        "neowga_v3_0": {
-            "prep_avian3b": prep3_info,
-            "nwa_archive_mb": v3_nwa_mb,
-            "nwa_sha256": v3_nwa_sha,
-            "shuffled_order_72t_nwa_sha256": shuf_sha,
-            "shuffled_order_72t_wall_sec": shuf_wall,
-            "shuffled_order_72t_peak_rss_mb": shuf_stats["peak_rss_mb"],
-            "permutation_and_thread_invariant": (v3_nwa_sha == shuf_sha),
-            "wga_stats": v3_stats,
-            "random_locus_queries": query_bench,
-            "vs_cactus_orthology_galGal6": v3_orth_gal,
-            "viewpoints": v3_viewpoints,
-        },
+        "neowga_v3_1": v31_entry,
+        "neowga_v3_0": v30_baseline if v30_baseline is not None else v31_entry,
         "neowga_v2_5": v25_result,
     }
     final_json = ROOT / "results" / "p3_v3_multiref_vs_cactus.json"

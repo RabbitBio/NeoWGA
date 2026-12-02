@@ -1,5 +1,5 @@
 {
-  "benchmark": "NeoWGA_v3_0_vs_v2_5_vs_Progressive_Cactus_v4_0_0_MultiViewpoint_10Birds_p3",
+  "benchmark": "NeoWGA_v3_1_vs_v3_0_vs_v2_5_vs_Progressive_Cactus_v4_0_0_MultiViewpoint_10Birds_p3",
   "hardware": "p3 (2x Intel Xeon Platinum 8373C 72C/144T AVX-512, 250 GiB RAM, Pure CPU)",
   "progressive_cactus_v4_0_0_p3_wall_sec": 62308.0,
   "progressive_cactus_hal_mb": 16154.43,
@@ -18,6 +18,1353 @@
       "maf_gz": "/home/user_home/yzk/workspace/research-idea-p3/data/p3_birds10/cactus_multiref/aquChr2.maf.gz",
       "size_mb": 3045.75,
       "reused": true
+    }
+  },
+  "neowga_v3_1": {
+    "prep_avian3b": {
+      "reused": true,
+      "total_avian3b_mb": 18776.36
+    },
+    "nwa_archive_mb": 10717.37,
+    "nwa_sha256": "2577f90d2814ed0a4a344f0bbfe010ee7a56af5aa858fc6fd73a01facf4f46b8",
+    "shuffled_order_72t_nwa_sha256": "2577f90d2814ed0a4a344f0bbfe010ee7a56af5aa858fc6fd73a01facf4f46b8",
+    "shuffled_order_72t_wall_sec": 3113.372,
+    "shuffled_order_72t_peak_rss_mb": 38420.9961,
+    "permutation_and_thread_invariant": true,
+    "wga_stats": {
+      "software": "NeoWGA_v3.1",
+      "architecture": "ReferenceFree_PanPillar_LocusMST_POA_TransitiveRowStitch",
+      "backend": "CPU_AVX512",
+      "threads": 144,
+      "num_species": 10,
+      "clade_medoids": 10,
+      "sparse_synteny_edges": 45,
+      "all_pairs_edges_would_be": 45,
+      "peak_rss_mb": 50231.9844,
+      "total_input_bp": 11194017386,
+      "macro_corridors": 226712,
+      "synteny_rooms": 440385,
+      "rescued_short_contigs": 91686,
+      "stitched_species_rows": 565316,
+      "absorbed_patch_blocks": 63896,
+      "timings_sec": {
+        "prep_cold_fasta_sec": 0.0,
+        "load_avian3b_sec": 1.1061,
+        "stage1_pan_pillar_partition_sec": 81.4801,
+        "stage2_3_locus_mst_poa_sec": 2305.1456,
+        "export_nwa_maf_sec": 227.5623,
+        "core_wga_msa_sec": 2386.6257,
+        "warm_end_to_end_sec": 2615.2941,
+        "total_wall_sec": 2618.4452
+      },
+      "msa_summary": {
+        "maf_blocks": 39123016,
+        "total_alignment_columns": 3249745018,
+        "conserved_columns": 1830652469,
+        "ultraconserved_elements_count": 196987,
+        "ultraconserved_elements_bp": 63683757,
+        "nwa_archive_mb": 10717.3733,
+        "maf_size_mb": 0.0
+      },
+      "per_species_coverage": [
+        {
+          "name": "aquChr2",
+          "total_bp": 1192725744,
+          "contigs": 1141,
+          "contig_n50": 215151,
+          "quality_weight": 0.5677,
+          "is_draft": true,
+          "aligned_bp": 1136953429,
+          "aligned_mb": 1136.9534,
+          "aligned_pct": 95.324
+        },
+        {
+          "name": "cotJap2",
+          "total_bp": 927656957,
+          "contigs": 2012,
+          "contig_n50": 794327,
+          "quality_weight": 0.7047,
+          "is_draft": false,
+          "aligned_bp": 899094518,
+          "aligned_mb": 899.0945,
+          "aligned_pct": 96.921
+        },
+        {
+          "name": "falChe1",
+          "total_bp": 1174811715,
+          "contigs": 5863,
+          "contig_n50": 45444,
+          "quality_weight": 0.3934,
+          "is_draft": true,
+          "aligned_bp": 1122380405,
+          "aligned_mb": 1122.3804,
+          "aligned_pct": 95.537
+        },
+        {
+          "name": "falPer1",
+          "total_bp": 1171973431,
+          "contigs": 7021,
+          "contig_n50": 35454,
+          "quality_weight": 0.3721,
+          "is_draft": true,
+          "aligned_bp": 1122418534,
+          "aligned_mb": 1122.4185,
+          "aligned_pct": 95.7717
+        },
+        {
+          "name": "ficAlb2",
+          "total_bp": 1118343587,
+          "contigs": 21428,
+          "contig_n50": 418674,
+          "quality_weight": 0.632,
+          "is_draft": true,
+          "aligned_bp": 1004040773,
+          "aligned_mb": 1004.0408,
+          "aligned_pct": 89.7793
+        },
+        {
+          "name": "galGal6",
+          "total_bp": 1065365425,
+          "contigs": 464,
+          "contig_n50": 17490815,
+          "quality_weight": 0.977,
+          "is_draft": false,
+          "aligned_bp": 1046636856,
+          "aligned_mb": 1046.6369,
+          "aligned_pct": 98.2421
+        },
+        {
+          "name": "geoFor1",
+          "total_bp": 1065292181,
+          "contigs": 27239,
+          "contig_n50": 46048,
+          "quality_weight": 0.3924,
+          "is_draft": true,
+          "aligned_bp": 996130052,
+          "aligned_mb": 996.1301,
+          "aligned_pct": 93.5077
+        },
+        {
+          "name": "melGal5",
+          "total_bp": 1128339136,
+          "contigs": 231286,
+          "contig_n50": 26770,
+          "quality_weight": 0.329,
+          "is_draft": true,
+          "aligned_bp": 1017739826,
+          "aligned_mb": 1017.7398,
+          "aligned_pct": 90.198
+        },
+        {
+          "name": "melUnd1",
+          "total_bp": 1117373619,
+          "contigs": 25212,
+          "contig_n50": 135805,
+          "quality_weight": 0.4965,
+          "is_draft": true,
+          "aligned_bp": 1020465781,
+          "aligned_mb": 1020.4658,
+          "aligned_pct": 91.3272
+        },
+        {
+          "name": "taeGut2",
+          "total_bp": 1232135591,
+          "contigs": 37096,
+          "contig_n50": 38639,
+          "quality_weight": 0.3701,
+          "is_draft": true,
+          "aligned_bp": 1101371559,
+          "aligned_mb": 1101.3716,
+          "aligned_pct": 89.3872
+        }
+      ],
+      "clade_medoid_names": [
+        "galGal6",
+        "cotJap2",
+        "ficAlb2",
+        "aquChr2",
+        "melUnd1",
+        "geoFor1",
+        "falChe1",
+        "taeGut2",
+        "melGal5",
+        "falPer1"
+      ],
+      "outer_wall_sec": 2619.842
+    },
+    "random_locus_queries": [
+      {
+        "locus": "galGal6:chr1:50000000-50002000",
+        "wall_ms": 26.668,
+        "blocks": 17
+      },
+      {
+        "locus": "galGal6:chr28:1000000-1002000",
+        "wall_ms": 21.864,
+        "blocks": 80
+      },
+      {
+        "locus": "taeGut2:chr1:30000000-30002000",
+        "wall_ms": 29.847,
+        "blocks": 26
+      },
+      {
+        "locus": "aquChr2:KN265652v1:500000-502000",
+        "wall_ms": 21.846,
+        "blocks": 22
+      },
+      {
+        "locus": "cotJap2:NC_029516.1:20000000-20002000",
+        "wall_ms": 22.739,
+        "blocks": 15
+      },
+      {
+        "locus": "ficAlb2:NC_021671.1:25000000-25002000",
+        "wall_ms": 22.593,
+        "blocks": 5
+      }
+    ],
+    "vs_cactus_orthology_galGal6": {
+      "bin_size_bp": 64,
+      "cactus_summary": {
+        "total_blocks": 2324828,
+        "multi_species_blocks": 2318105,
+        "non_ref_multi_species_blocks": 0
+      },
+      "avian_wga_summary": {
+        "total_blocks": 19182553,
+        "multi_species_blocks": 19182553,
+        "non_ref_multi_species_blocks": 0
+      },
+      "galGal6_conserved_locus_recall": {
+        "cactus_ge2_mb": 970.5997,
+        "avian_ge2_mb": 1047.494,
+        "recall_of_cactus_ge2_pct": 99.9937,
+        "recall_of_cactus_ge5_conserved_pct": 99.9981,
+        "recall_of_cactus_ge8_ultraconserved_pct": 99.9982
+      },
+      "per_species_coverage": [
+        {
+          "species": "galGal6",
+          "genome_bp": 1065365425,
+          "cactus_unique_aligned_mb": 1006.7146,
+          "cactus_unique_coverage_pct": 94.4948,
+          "cactus_row_bases_with_dups": 1076441944,
+          "avian_unique_aligned_mb": 1046.6369,
+          "avian_unique_coverage_pct": 98.2421,
+          "avian_row_bases_with_dups": 1132458062
+        },
+        {
+          "species": "melGal5",
+          "genome_bp": 1128339136,
+          "cactus_unique_aligned_mb": 937.2726,
+          "cactus_unique_coverage_pct": 83.0666,
+          "cactus_row_bases_with_dups": 944619091,
+          "avian_unique_aligned_mb": 956.1534,
+          "avian_unique_coverage_pct": 84.7399,
+          "avian_row_bases_with_dups": 1049988705
+        },
+        {
+          "species": "cotJap2",
+          "genome_bp": 927656957,
+          "cactus_unique_aligned_mb": 847.6151,
+          "cactus_unique_coverage_pct": 91.3716,
+          "cactus_row_bases_with_dups": 853146968,
+          "avian_unique_aligned_mb": 864.8176,
+          "avian_unique_coverage_pct": 93.226,
+          "avian_row_bases_with_dups": 985799782
+        },
+        {
+          "species": "aquChr2",
+          "genome_bp": 1192725744,
+          "cactus_unique_aligned_mb": 867.0132,
+          "cactus_unique_coverage_pct": 72.6917,
+          "cactus_row_bases_with_dups": 870910692,
+          "avian_unique_aligned_mb": 920.0123,
+          "avian_unique_coverage_pct": 77.1353,
+          "avian_row_bases_with_dups": 1033686157
+        },
+        {
+          "species": "falChe1",
+          "genome_bp": 1174811715,
+          "cactus_unique_aligned_mb": 848.8919,
+          "cactus_unique_coverage_pct": 72.2577,
+          "cactus_row_bases_with_dups": 852663245,
+          "avian_unique_aligned_mb": 901.387,
+          "avian_unique_coverage_pct": 76.7261,
+          "avian_row_bases_with_dups": 1031707400
+        },
+        {
+          "species": "falPer1",
+          "genome_bp": 1171973431,
+          "cactus_unique_aligned_mb": 850.3521,
+          "cactus_unique_coverage_pct": 72.5573,
+          "cactus_row_bases_with_dups": 854149193,
+          "avian_unique_aligned_mb": 903.3524,
+          "avian_unique_coverage_pct": 77.0796,
+          "avian_row_bases_with_dups": 1029823955
+        },
+        {
+          "species": "ficAlb2",
+          "genome_bp": 1118343587,
+          "cactus_unique_aligned_mb": 742.2525,
+          "cactus_unique_coverage_pct": 66.3707,
+          "cactus_row_bases_with_dups": 745436590,
+          "avian_unique_aligned_mb": 807.1946,
+          "avian_unique_coverage_pct": 72.1777,
+          "avian_row_bases_with_dups": 943540946
+        },
+        {
+          "species": "taeGut2",
+          "genome_bp": 1232135591,
+          "cactus_unique_aligned_mb": 837.7351,
+          "cactus_unique_coverage_pct": 67.9905,
+          "cactus_row_bases_with_dups": 841076716,
+          "avian_unique_aligned_mb": 848.4899,
+          "avian_unique_coverage_pct": 68.8634,
+          "avian_row_bases_with_dups": 978858356
+        },
+        {
+          "species": "geoFor1",
+          "genome_bp": 1065292181,
+          "cactus_unique_aligned_mb": 745.7003,
+          "cactus_unique_coverage_pct": 69.9996,
+          "cactus_row_bases_with_dups": 749119909,
+          "avian_unique_aligned_mb": 822.3845,
+          "avian_unique_coverage_pct": 77.198,
+          "avian_row_bases_with_dups": 976570839
+        },
+        {
+          "species": "melUnd1",
+          "genome_bp": 1117373619,
+          "cactus_unique_aligned_mb": 785.5022,
+          "cactus_unique_coverage_pct": 70.299,
+          "cactus_row_bases_with_dups": 788916695,
+          "avian_unique_aligned_mb": 837.638,
+          "avian_unique_coverage_pct": 74.9649,
+          "avian_row_bases_with_dups": 964164990
+        }
+      ],
+      "pairwise_orthology_concordance_vs_cactus": [
+        {
+          "target_species": "melGal5",
+          "cactus_ref_mapped_mb": 936.284,
+          "avian_ref_mapped_mb": 995.3436,
+          "shared_ref_mapped_mb": 929.1425,
+          "same_scaffold_concordance_pct": 98.6472,
+          "same_scaffold_and_strand_pct": 97.8481,
+          "exact_base_100bp_concordance_pct": 95.9996,
+          "exact_locus_500bp_concordance_pct": 96.6303,
+          "syntenic_locus_2kb_concordance_pct": 96.8823,
+          "syntenic_locus_10kb_concordance_pct": 97.0477,
+          "deep5_conserved_recall_pct": 99.3374,
+          "deep5_conserved_2kb_precision_pct": 97.2066
+        },
+        {
+          "target_species": "cotJap2",
+          "cactus_ref_mapped_mb": 873.0419,
+          "avian_ref_mapped_mb": 949.5651,
+          "shared_ref_mapped_mb": 860.3851,
+          "same_scaffold_concordance_pct": 99.5656,
+          "same_scaffold_and_strand_pct": 98.8217,
+          "exact_base_100bp_concordance_pct": 97.2734,
+          "exact_locus_500bp_concordance_pct": 98.0863,
+          "syntenic_locus_2kb_concordance_pct": 98.4072,
+          "syntenic_locus_10kb_concordance_pct": 98.6505,
+          "deep5_conserved_recall_pct": 98.7025,
+          "deep5_conserved_2kb_precision_pct": 98.7301
+        },
+        {
+          "target_species": "aquChr2",
+          "cactus_ref_mapped_mb": 875.9264,
+          "avian_ref_mapped_mb": 975.8032,
+          "shared_ref_mapped_mb": 866.3766,
+          "same_scaffold_concordance_pct": 98.9633,
+          "same_scaffold_and_strand_pct": 98.3505,
+          "exact_base_100bp_concordance_pct": 93.2913,
+          "exact_locus_500bp_concordance_pct": 96.1315,
+          "syntenic_locus_2kb_concordance_pct": 97.5706,
+          "syntenic_locus_10kb_concordance_pct": 98.0967,
+          "deep5_conserved_recall_pct": 98.9157,
+          "deep5_conserved_2kb_precision_pct": 97.6
+        },
+        {
+          "target_species": "falChe1",
+          "cactus_ref_mapped_mb": 865.7197,
+          "avian_ref_mapped_mb": 978.2319,
+          "shared_ref_mapped_mb": 856.0976,
+          "same_scaffold_concordance_pct": 98.3338,
+          "same_scaffold_and_strand_pct": 97.2017,
+          "exact_base_100bp_concordance_pct": 92.161,
+          "exact_locus_500bp_concordance_pct": 95.0069,
+          "syntenic_locus_2kb_concordance_pct": 96.358,
+          "syntenic_locus_10kb_concordance_pct": 96.8735,
+          "deep5_conserved_recall_pct": 98.8904,
+          "deep5_conserved_2kb_precision_pct": 96.3661
+        },
+        {
+          "target_species": "falPer1",
+          "cactus_ref_mapped_mb": 866.5151,
+          "avian_ref_mapped_mb": 977.204,
+          "shared_ref_mapped_mb": 856.5874,
+          "same_scaffold_concordance_pct": 98.4232,
+          "same_scaffold_and_strand_pct": 97.3711,
+          "exact_base_100bp_concordance_pct": 92.3892,
+          "exact_locus_500bp_concordance_pct": 95.2296,
+          "syntenic_locus_2kb_concordance_pct": 96.5792,
+          "syntenic_locus_10kb_concordance_pct": 97.0926,
+          "deep5_conserved_recall_pct": 98.8565,
+          "deep5_conserved_2kb_precision_pct": 96.5891
+        },
+        {
+          "target_species": "ficAlb2",
+          "cactus_ref_mapped_mb": 785.0971,
+          "avian_ref_mapped_mb": 918.762,
+          "shared_ref_mapped_mb": 764.4412,
+          "same_scaffold_concordance_pct": 98.9861,
+          "same_scaffold_and_strand_pct": 97.0812,
+          "exact_base_100bp_concordance_pct": 89.9665,
+          "exact_locus_500bp_concordance_pct": 93.622,
+          "syntenic_locus_2kb_concordance_pct": 95.674,
+          "syntenic_locus_10kb_concordance_pct": 96.3321,
+          "deep5_conserved_recall_pct": 97.3697,
+          "deep5_conserved_2kb_precision_pct": 95.6756
+        },
+        {
+          "target_species": "taeGut2",
+          "cactus_ref_mapped_mb": 774.9774,
+          "avian_ref_mapped_mb": 948.8806,
+          "shared_ref_mapped_mb": 759.2487,
+          "same_scaffold_concordance_pct": 96.3559,
+          "same_scaffold_and_strand_pct": 94.3239,
+          "exact_base_100bp_concordance_pct": 86.8312,
+          "exact_locus_500bp_concordance_pct": 89.7357,
+          "syntenic_locus_2kb_concordance_pct": 91.2638,
+          "syntenic_locus_10kb_concordance_pct": 92.8898,
+          "deep5_conserved_recall_pct": 97.9707,
+          "deep5_conserved_2kb_precision_pct": 91.2643
+        },
+        {
+          "target_species": "geoFor1",
+          "cactus_ref_mapped_mb": 783.0175,
+          "avian_ref_mapped_mb": 947.947,
+          "shared_ref_mapped_mb": 768.7183,
+          "same_scaffold_concordance_pct": 97.2306,
+          "same_scaffold_and_strand_pct": 95.811,
+          "exact_base_100bp_concordance_pct": 90.2548,
+          "exact_locus_500bp_concordance_pct": 93.3931,
+          "syntenic_locus_2kb_concordance_pct": 94.8563,
+          "syntenic_locus_10kb_concordance_pct": 95.4527,
+          "deep5_conserved_recall_pct": 98.174,
+          "deep5_conserved_2kb_precision_pct": 94.8573
+        },
+        {
+          "target_species": "melUnd1",
+          "cactus_ref_mapped_mb": 813.3177,
+          "avian_ref_mapped_mb": 931.7274,
+          "shared_ref_mapped_mb": 793.3005,
+          "same_scaffold_concordance_pct": 96.944,
+          "same_scaffold_and_strand_pct": 96.016,
+          "exact_base_100bp_concordance_pct": 90.6745,
+          "exact_locus_500bp_concordance_pct": 93.6707,
+          "syntenic_locus_2kb_concordance_pct": 95.0953,
+          "syntenic_locus_10kb_concordance_pct": 95.6708,
+          "deep5_conserved_recall_pct": 97.5512,
+          "deep5_conserved_2kb_precision_pct": 95.1204
+        }
+      ],
+      "overall_weighted_orthology_concordance": {
+        "total_shared_species_locus_mb": 7454.2979,
+        "same_scaffold_pct": 98.2022,
+        "same_scaffold_and_strand_pct": 97.0472,
+        "exact_base_100bp_pct": 92.2645,
+        "exact_locus_500bp_pct": 94.7335,
+        "syntenic_locus_2kb_pct": 95.948,
+        "syntenic_locus_10kb_pct": 96.5319,
+        "deep5_conserved_recall_pct": 98.4419,
+        "deep5_conserved_2kb_precision_pct": 95.9974
+      }
+    },
+    "viewpoints": {
+      "galGal6": {
+        "export_sec": 77.823,
+        "exported_maf_mb": 19243.1,
+        "maf_validation_3000_blocks": {
+          "checked_blocks": 3000,
+          "checked_rows": 18566,
+          "minus_strand_rows": 8016,
+          "coordinate_or_base_mismatches": 0,
+          "sample_locus": "galGal6:chr1:1-2"
+        },
+        "biology_vs_cactus": {
+          "reference_species": "galGal6",
+          "Progressive_Cactus_v4_0_0_17h": {
+            "per_species": [
+              {
+                "target_species": "melGal5",
+                "strict_1to1_genes_total": 10801,
+                "strict_1to1_genes_recovered": 10180,
+                "strict_1to1_gene_recall_pct": 94.2505,
+                "strict_1to1_cds_recall_pct": 87.9329,
+                "high_gc_microchrom_cds_recall_pct": 85.0877,
+                "cds_ortholog_precision_pct": 99.2636,
+                "paralog_gene_fdr_pct": 0.7364,
+                "in_frame_codon_phase_accuracy_pct": 99.7505,
+                "vertebrate_77way_cne_syntenic_recall_pct": 91.4521,
+                "ultraconserved_ucne700_syntenic_recall_pct": 92.6654
+              },
+              {
+                "target_species": "cotJap2",
+                "strict_1to1_genes_total": 12069,
+                "strict_1to1_genes_recovered": 11889,
+                "strict_1to1_gene_recall_pct": 98.5086,
+                "strict_1to1_cds_recall_pct": 96.9718,
+                "high_gc_microchrom_cds_recall_pct": 91.7038,
+                "cds_ortholog_precision_pct": 99.08,
+                "paralog_gene_fdr_pct": 0.92,
+                "in_frame_codon_phase_accuracy_pct": 99.6852,
+                "vertebrate_77way_cne_syntenic_recall_pct": 95.5676,
+                "ultraconserved_ucne700_syntenic_recall_pct": 98.4736
+              },
+              {
+                "target_species": "aquChr2",
+                "strict_1to1_genes_total": 12057,
+                "strict_1to1_genes_recovered": 11680,
+                "strict_1to1_gene_recall_pct": 96.8732,
+                "strict_1to1_cds_recall_pct": 92.5848,
+                "high_gc_microchrom_cds_recall_pct": 84.8629,
+                "cds_ortholog_precision_pct": 98.7852,
+                "paralog_gene_fdr_pct": 1.2148,
+                "in_frame_codon_phase_accuracy_pct": 99.6761,
+                "vertebrate_77way_cne_syntenic_recall_pct": 94.8459,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.6841
+              },
+              {
+                "target_species": "falChe1",
+                "strict_1to1_genes_total": 11580,
+                "strict_1to1_genes_recovered": 11117,
+                "strict_1to1_gene_recall_pct": 96.0017,
+                "strict_1to1_cds_recall_pct": 89.9253,
+                "high_gc_microchrom_cds_recall_pct": 81.8168,
+                "cds_ortholog_precision_pct": 99.0453,
+                "paralog_gene_fdr_pct": 0.9547,
+                "in_frame_codon_phase_accuracy_pct": 99.6973,
+                "vertebrate_77way_cne_syntenic_recall_pct": 93.4664,
+                "ultraconserved_ucne700_syntenic_recall_pct": 96.3522
+              },
+              {
+                "target_species": "falPer1",
+                "strict_1to1_genes_total": 11693,
+                "strict_1to1_genes_recovered": 11246,
+                "strict_1to1_gene_recall_pct": 96.1772,
+                "strict_1to1_cds_recall_pct": 90.5625,
+                "high_gc_microchrom_cds_recall_pct": 82.5283,
+                "cds_ortholog_precision_pct": 98.9794,
+                "paralog_gene_fdr_pct": 1.0206,
+                "in_frame_codon_phase_accuracy_pct": 99.6792,
+                "vertebrate_77way_cne_syntenic_recall_pct": 93.6033,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.1398
+              },
+              {
+                "target_species": "ficAlb2",
+                "strict_1to1_genes_total": 11668,
+                "strict_1to1_genes_recovered": 11170,
+                "strict_1to1_gene_recall_pct": 95.7319,
+                "strict_1to1_cds_recall_pct": 90.3011,
+                "high_gc_microchrom_cds_recall_pct": 78.4787,
+                "cds_ortholog_precision_pct": 99.4048,
+                "paralog_gene_fdr_pct": 0.5952,
+                "in_frame_codon_phase_accuracy_pct": 99.6843,
+                "vertebrate_77way_cne_syntenic_recall_pct": 93.676,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.0909
+              },
+              {
+                "target_species": "taeGut2",
+                "strict_1to1_genes_total": 10761,
+                "strict_1to1_genes_recovered": 10145,
+                "strict_1to1_gene_recall_pct": 94.2756,
+                "strict_1to1_cds_recall_pct": 87.7205,
+                "high_gc_microchrom_cds_recall_pct": 75.3257,
+                "cds_ortholog_precision_pct": 99.5423,
+                "paralog_gene_fdr_pct": 0.4577,
+                "in_frame_codon_phase_accuracy_pct": 99.6147,
+                "vertebrate_77way_cne_syntenic_recall_pct": 92.2595,
+                "ultraconserved_ucne700_syntenic_recall_pct": 96.0975
+              },
+              {
+                "target_species": "geoFor1",
+                "strict_1to1_genes_total": 11006,
+                "strict_1to1_genes_recovered": 10411,
+                "strict_1to1_gene_recall_pct": 94.5939,
+                "strict_1to1_cds_recall_pct": 87.8271,
+                "high_gc_microchrom_cds_recall_pct": 73.667,
+                "cds_ortholog_precision_pct": 99.5796,
+                "paralog_gene_fdr_pct": 0.4204,
+                "in_frame_codon_phase_accuracy_pct": 99.7211,
+                "vertebrate_77way_cne_syntenic_recall_pct": 92.5255,
+                "ultraconserved_ucne700_syntenic_recall_pct": 96.8075
+              },
+              {
+                "target_species": "melUnd1",
+                "strict_1to1_genes_total": 9788,
+                "strict_1to1_genes_recovered": 9418,
+                "strict_1to1_gene_recall_pct": 96.2199,
+                "strict_1to1_cds_recall_pct": 91.0937,
+                "high_gc_microchrom_cds_recall_pct": 81.5128,
+                "cds_ortholog_precision_pct": 99.6702,
+                "paralog_gene_fdr_pct": 0.3298,
+                "in_frame_codon_phase_accuracy_pct": 99.7264,
+                "vertebrate_77way_cne_syntenic_recall_pct": 91.4266,
+                "ultraconserved_ucne700_syntenic_recall_pct": 95.2334
+              }
+            ],
+            "overall_9species_aggregate": {
+              "total_1to1_species_gene_pairs": 101423,
+              "recovered_1to1_species_gene_pairs": 97256,
+              "strict_1to1_gene_recall_pct": 95.8915,
+              "total_1to1_cds_bp_evaluated": 196333593,
+              "true_orthologous_cds_bp_recalled": 177920469,
+              "strict_1to1_cds_recall_pct": 90.6215,
+              "high_gc_microchrom_cds_recall_pct": 82.2759,
+              "cds_ortholog_precision_pct": 99.2426,
+              "paralog_gene_fdr_pct": 0.7574,
+              "in_frame_codon_phase_accuracy_pct": 99.6916,
+              "vertebrate_77way_cne_syntenic_recall_pct": 93.2025,
+              "ultraconserved_ucne700_syntenic_recall_pct": 96.3938
+            }
+          },
+          "AvianWGA": {
+            "per_species": [
+              {
+                "target_species": "melGal5",
+                "strict_1to1_genes_total": 10801,
+                "strict_1to1_genes_recovered": 10126,
+                "strict_1to1_gene_recall_pct": 93.7506,
+                "strict_1to1_cds_recall_pct": 87.2155,
+                "high_gc_microchrom_cds_recall_pct": 83.8097,
+                "cds_ortholog_precision_pct": 99.65,
+                "paralog_gene_fdr_pct": 0.35,
+                "in_frame_codon_phase_accuracy_pct": 99.6938,
+                "vertebrate_77way_cne_syntenic_recall_pct": 91.7349,
+                "ultraconserved_ucne700_syntenic_recall_pct": 93.268
+              },
+              {
+                "target_species": "cotJap2",
+                "strict_1to1_genes_total": 12069,
+                "strict_1to1_genes_recovered": 11878,
+                "strict_1to1_gene_recall_pct": 98.4174,
+                "strict_1to1_cds_recall_pct": 95.9179,
+                "high_gc_microchrom_cds_recall_pct": 91.1534,
+                "cds_ortholog_precision_pct": 99.8651,
+                "paralog_gene_fdr_pct": 0.1349,
+                "in_frame_codon_phase_accuracy_pct": 99.6019,
+                "vertebrate_77way_cne_syntenic_recall_pct": 95.6824,
+                "ultraconserved_ucne700_syntenic_recall_pct": 98.4884
+              },
+              {
+                "target_species": "aquChr2",
+                "strict_1to1_genes_total": 12057,
+                "strict_1to1_genes_recovered": 11711,
+                "strict_1to1_gene_recall_pct": 97.1303,
+                "strict_1to1_cds_recall_pct": 92.2248,
+                "high_gc_microchrom_cds_recall_pct": 85.906,
+                "cds_ortholog_precision_pct": 99.6796,
+                "paralog_gene_fdr_pct": 0.3204,
+                "in_frame_codon_phase_accuracy_pct": 99.5701,
+                "vertebrate_77way_cne_syntenic_recall_pct": 95.1936,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.8757
+              },
+              {
+                "target_species": "falChe1",
+                "strict_1to1_genes_total": 11580,
+                "strict_1to1_genes_recovered": 11101,
+                "strict_1to1_gene_recall_pct": 95.8636,
+                "strict_1to1_cds_recall_pct": 89.0394,
+                "high_gc_microchrom_cds_recall_pct": 80.5922,
+                "cds_ortholog_precision_pct": 99.6793,
+                "paralog_gene_fdr_pct": 0.3207,
+                "in_frame_codon_phase_accuracy_pct": 99.5982,
+                "vertebrate_77way_cne_syntenic_recall_pct": 93.8779,
+                "ultraconserved_ucne700_syntenic_recall_pct": 96.6303
+              },
+              {
+                "target_species": "falPer1",
+                "strict_1to1_genes_total": 11693,
+                "strict_1to1_genes_recovered": 11266,
+                "strict_1to1_gene_recall_pct": 96.3482,
+                "strict_1to1_cds_recall_pct": 89.8861,
+                "high_gc_microchrom_cds_recall_pct": 82.2983,
+                "cds_ortholog_precision_pct": 99.6969,
+                "paralog_gene_fdr_pct": 0.3031,
+                "in_frame_codon_phase_accuracy_pct": 99.5741,
+                "vertebrate_77way_cne_syntenic_recall_pct": 94.0139,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.4469
+              },
+              {
+                "target_species": "ficAlb2",
+                "strict_1to1_genes_total": 11668,
+                "strict_1to1_genes_recovered": 11219,
+                "strict_1to1_gene_recall_pct": 96.1519,
+                "strict_1to1_cds_recall_pct": 89.5339,
+                "high_gc_microchrom_cds_recall_pct": 80.0727,
+                "cds_ortholog_precision_pct": 99.7953,
+                "paralog_gene_fdr_pct": 0.2047,
+                "in_frame_codon_phase_accuracy_pct": 99.5276,
+                "vertebrate_77way_cne_syntenic_recall_pct": 94.0996,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.4112
+              },
+              {
+                "target_species": "taeGut2",
+                "strict_1to1_genes_total": 10761,
+                "strict_1to1_genes_recovered": 10124,
+                "strict_1to1_gene_recall_pct": 94.0805,
+                "strict_1to1_cds_recall_pct": 86.5142,
+                "high_gc_microchrom_cds_recall_pct": 74.8247,
+                "cds_ortholog_precision_pct": 99.783,
+                "paralog_gene_fdr_pct": 0.217,
+                "in_frame_codon_phase_accuracy_pct": 99.4426,
+                "vertebrate_77way_cne_syntenic_recall_pct": 92.6758,
+                "ultraconserved_ucne700_syntenic_recall_pct": 96.4234
+              },
+              {
+                "target_species": "geoFor1",
+                "strict_1to1_genes_total": 11006,
+                "strict_1to1_genes_recovered": 10438,
+                "strict_1to1_gene_recall_pct": 94.8392,
+                "strict_1to1_cds_recall_pct": 87.1077,
+                "high_gc_microchrom_cds_recall_pct": 76.2561,
+                "cds_ortholog_precision_pct": 99.7174,
+                "paralog_gene_fdr_pct": 0.2826,
+                "in_frame_codon_phase_accuracy_pct": 99.5381,
+                "vertebrate_77way_cne_syntenic_recall_pct": 93.217,
+                "ultraconserved_ucne700_syntenic_recall_pct": 97.2012
+              },
+              {
+                "target_species": "melUnd1",
+                "strict_1to1_genes_total": 9788,
+                "strict_1to1_genes_recovered": 9405,
+                "strict_1to1_gene_recall_pct": 96.087,
+                "strict_1to1_cds_recall_pct": 90.328,
+                "high_gc_microchrom_cds_recall_pct": 79.423,
+                "cds_ortholog_precision_pct": 99.9129,
+                "paralog_gene_fdr_pct": 0.0871,
+                "in_frame_codon_phase_accuracy_pct": 99.6184,
+                "vertebrate_77way_cne_syntenic_recall_pct": 91.7622,
+                "ultraconserved_ucne700_syntenic_recall_pct": 95.473
+              }
+            ],
+            "overall_9species_aggregate": {
+              "total_1to1_species_gene_pairs": 101423,
+              "recovered_1to1_species_gene_pairs": 97268,
+              "strict_1to1_gene_recall_pct": 95.9033,
+              "total_1to1_cds_bp_evaluated": 196333593,
+              "true_orthologous_cds_bp_recalled": 176363998,
+              "strict_1to1_cds_recall_pct": 89.8287,
+              "high_gc_microchrom_cds_recall_pct": 82.2665,
+              "cds_ortholog_precision_pct": 99.7526,
+              "paralog_gene_fdr_pct": 0.2474,
+              "in_frame_codon_phase_accuracy_pct": 99.5732,
+              "vertebrate_77way_cne_syntenic_recall_pct": 93.5841,
+              "ultraconserved_ucne700_syntenic_recall_pct": 96.6909
+            }
+          },
+          "avian_wga_exclusive_regions_audit": {
+            "exclusive_aligned_species_base_pairs": 958310433,
+            "base_sequence_identity_pct": 57.8921,
+            "ncbi_refseq_gene_bracketed_syntenic_pct": 46.1671,
+            "interspersed_transposon_te_pct_in_exclusive": 34.5582,
+            "interspersed_transposon_te_pct_in_cactus_shared": 3.2509,
+            "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 2093408,
+            "extra_77way_vertebrate_cne_bp_missed_by_cactus": 2423711
+          }
+        }
+      },
+      "taeGut2": {
+        "export_sec": 156.185,
+        "exported_maf_mb": 22797.01,
+        "maf_validation_3000_blocks": {
+          "checked_blocks": 3000,
+          "checked_rows": 19608,
+          "minus_strand_rows": 9186,
+          "coordinate_or_base_mismatches": 0,
+          "sample_locus": "taeGut2:chr1:3-42"
+        },
+        "biology_vs_cactus": {
+          "reference_species": "taeGut2",
+          "Progressive_Cactus_v4_0_0_17h": {
+            "per_species": [
+              {
+                "target_species": "galGal6",
+                "strict_1to1_genes_total": 10761,
+                "strict_1to1_genes_recovered": 10379,
+                "strict_1to1_gene_recall_pct": 96.4501,
+                "strict_1to1_cds_recall_pct": 92.6052,
+                "high_gc_microchrom_cds_recall_pct": 87.6788,
+                "cds_ortholog_precision_pct": 98.862,
+                "paralog_gene_fdr_pct": 1.138,
+                "in_frame_codon_phase_accuracy_pct": 99.6147,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melGal5",
+                "strict_1to1_genes_total": 9396,
+                "strict_1to1_genes_recovered": 8799,
+                "strict_1to1_gene_recall_pct": 93.6462,
+                "strict_1to1_cds_recall_pct": 86.9972,
+                "high_gc_microchrom_cds_recall_pct": 83.8331,
+                "cds_ortholog_precision_pct": 99.3896,
+                "paralog_gene_fdr_pct": 0.6104,
+                "in_frame_codon_phase_accuracy_pct": 99.6281,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "cotJap2",
+                "strict_1to1_genes_total": 10411,
+                "strict_1to1_genes_recovered": 10048,
+                "strict_1to1_gene_recall_pct": 96.5133,
+                "strict_1to1_cds_recall_pct": 92.8638,
+                "high_gc_microchrom_cds_recall_pct": 87.8921,
+                "cds_ortholog_precision_pct": 99.2293,
+                "paralog_gene_fdr_pct": 0.7707,
+                "in_frame_codon_phase_accuracy_pct": 99.6332,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "aquChr2",
+                "strict_1to1_genes_total": 10803,
+                "strict_1to1_genes_recovered": 10498,
+                "strict_1to1_gene_recall_pct": 97.1767,
+                "strict_1to1_cds_recall_pct": 93.1578,
+                "high_gc_microchrom_cds_recall_pct": 88.9354,
+                "cds_ortholog_precision_pct": 99.0132,
+                "paralog_gene_fdr_pct": 0.9868,
+                "in_frame_codon_phase_accuracy_pct": 99.6983,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falChe1",
+                "strict_1to1_genes_total": 10224,
+                "strict_1to1_genes_recovered": 9844,
+                "strict_1to1_gene_recall_pct": 96.2833,
+                "strict_1to1_cds_recall_pct": 91.1074,
+                "high_gc_microchrom_cds_recall_pct": 85.3077,
+                "cds_ortholog_precision_pct": 99.1777,
+                "paralog_gene_fdr_pct": 0.8223,
+                "in_frame_codon_phase_accuracy_pct": 99.6906,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falPer1",
+                "strict_1to1_genes_total": 10287,
+                "strict_1to1_genes_recovered": 9929,
+                "strict_1to1_gene_recall_pct": 96.5199,
+                "strict_1to1_cds_recall_pct": 91.4823,
+                "high_gc_microchrom_cds_recall_pct": 86.2425,
+                "cds_ortholog_precision_pct": 99.1335,
+                "paralog_gene_fdr_pct": 0.8665,
+                "in_frame_codon_phase_accuracy_pct": 99.6826,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "ficAlb2",
+                "strict_1to1_genes_total": 10698,
+                "strict_1to1_genes_recovered": 10437,
+                "strict_1to1_gene_recall_pct": 97.5603,
+                "strict_1to1_cds_recall_pct": 93.0196,
+                "high_gc_microchrom_cds_recall_pct": 89.0819,
+                "cds_ortholog_precision_pct": 99.4384,
+                "paralog_gene_fdr_pct": 0.5616,
+                "in_frame_codon_phase_accuracy_pct": 99.7036,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "geoFor1",
+                "strict_1to1_genes_total": 10016,
+                "strict_1to1_genes_recovered": 9657,
+                "strict_1to1_gene_recall_pct": 96.4157,
+                "strict_1to1_cds_recall_pct": 91.1323,
+                "high_gc_microchrom_cds_recall_pct": 85.8554,
+                "cds_ortholog_precision_pct": 99.5378,
+                "paralog_gene_fdr_pct": 0.4622,
+                "in_frame_codon_phase_accuracy_pct": 99.7194,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melUnd1",
+                "strict_1to1_genes_total": 8623,
+                "strict_1to1_genes_recovered": 8348,
+                "strict_1to1_gene_recall_pct": 96.8109,
+                "strict_1to1_cds_recall_pct": 91.9023,
+                "high_gc_microchrom_cds_recall_pct": 84.8212,
+                "cds_ortholog_precision_pct": 99.6677,
+                "paralog_gene_fdr_pct": 0.3323,
+                "in_frame_codon_phase_accuracy_pct": 99.7207,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              }
+            ],
+            "overall_9species_aggregate": {
+              "total_1to1_species_gene_pairs": 91219,
+              "recovered_1to1_species_gene_pairs": 87939,
+              "strict_1to1_gene_recall_pct": 96.4043,
+              "total_1to1_cds_bp_evaluated": 173253099,
+              "true_orthologous_cds_bp_recalled": 158801292,
+              "strict_1to1_cds_recall_pct": 91.6586,
+              "high_gc_microchrom_cds_recall_pct": 86.7332,
+              "cds_ortholog_precision_pct": 99.2587,
+              "paralog_gene_fdr_pct": 0.7413,
+              "in_frame_codon_phase_accuracy_pct": 99.6767,
+              "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+              "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+            }
+          },
+          "AvianWGA": {
+            "per_species": [
+              {
+                "target_species": "galGal6",
+                "strict_1to1_genes_total": 10761,
+                "strict_1to1_genes_recovered": 10371,
+                "strict_1to1_gene_recall_pct": 96.3758,
+                "strict_1to1_cds_recall_pct": 91.0422,
+                "high_gc_microchrom_cds_recall_pct": 85.4875,
+                "cds_ortholog_precision_pct": 99.3841,
+                "paralog_gene_fdr_pct": 0.6159,
+                "in_frame_codon_phase_accuracy_pct": 99.4426,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melGal5",
+                "strict_1to1_genes_total": 9396,
+                "strict_1to1_genes_recovered": 8649,
+                "strict_1to1_gene_recall_pct": 92.0498,
+                "strict_1to1_cds_recall_pct": 84.328,
+                "high_gc_microchrom_cds_recall_pct": 80.3631,
+                "cds_ortholog_precision_pct": 99.3071,
+                "paralog_gene_fdr_pct": 0.6929,
+                "in_frame_codon_phase_accuracy_pct": 99.4593,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "cotJap2",
+                "strict_1to1_genes_total": 10411,
+                "strict_1to1_genes_recovered": 10059,
+                "strict_1to1_gene_recall_pct": 96.619,
+                "strict_1to1_cds_recall_pct": 90.8598,
+                "high_gc_microchrom_cds_recall_pct": 85.6776,
+                "cds_ortholog_precision_pct": 99.4576,
+                "paralog_gene_fdr_pct": 0.5424,
+                "in_frame_codon_phase_accuracy_pct": 99.3699,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "aquChr2",
+                "strict_1to1_genes_total": 10803,
+                "strict_1to1_genes_recovered": 10361,
+                "strict_1to1_gene_recall_pct": 95.9085,
+                "strict_1to1_cds_recall_pct": 90.2361,
+                "high_gc_microchrom_cds_recall_pct": 85.0185,
+                "cds_ortholog_precision_pct": 99.3799,
+                "paralog_gene_fdr_pct": 0.6201,
+                "in_frame_codon_phase_accuracy_pct": 99.5062,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falChe1",
+                "strict_1to1_genes_total": 10224,
+                "strict_1to1_genes_recovered": 9691,
+                "strict_1to1_gene_recall_pct": 94.7868,
+                "strict_1to1_cds_recall_pct": 88.0427,
+                "high_gc_microchrom_cds_recall_pct": 81.6264,
+                "cds_ortholog_precision_pct": 99.3889,
+                "paralog_gene_fdr_pct": 0.6111,
+                "in_frame_codon_phase_accuracy_pct": 99.5106,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falPer1",
+                "strict_1to1_genes_total": 10287,
+                "strict_1to1_genes_recovered": 9793,
+                "strict_1to1_gene_recall_pct": 95.1978,
+                "strict_1to1_cds_recall_pct": 88.4628,
+                "high_gc_microchrom_cds_recall_pct": 82.7923,
+                "cds_ortholog_precision_pct": 99.4206,
+                "paralog_gene_fdr_pct": 0.5794,
+                "in_frame_codon_phase_accuracy_pct": 99.4847,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "ficAlb2",
+                "strict_1to1_genes_total": 10698,
+                "strict_1to1_genes_recovered": 10238,
+                "strict_1to1_gene_recall_pct": 95.7001,
+                "strict_1to1_cds_recall_pct": 89.0773,
+                "high_gc_microchrom_cds_recall_pct": 83.5507,
+                "cds_ortholog_precision_pct": 99.5619,
+                "paralog_gene_fdr_pct": 0.4381,
+                "in_frame_codon_phase_accuracy_pct": 99.4956,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "geoFor1",
+                "strict_1to1_genes_total": 10016,
+                "strict_1to1_genes_recovered": 9447,
+                "strict_1to1_gene_recall_pct": 94.3191,
+                "strict_1to1_cds_recall_pct": 87.6311,
+                "high_gc_microchrom_cds_recall_pct": 80.8575,
+                "cds_ortholog_precision_pct": 99.523,
+                "paralog_gene_fdr_pct": 0.477,
+                "in_frame_codon_phase_accuracy_pct": 99.5061,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melUnd1",
+                "strict_1to1_genes_total": 8623,
+                "strict_1to1_genes_recovered": 8195,
+                "strict_1to1_gene_recall_pct": 95.0365,
+                "strict_1to1_cds_recall_pct": 88.725,
+                "high_gc_microchrom_cds_recall_pct": 80.7229,
+                "cds_ortholog_precision_pct": 99.6698,
+                "paralog_gene_fdr_pct": 0.3302,
+                "in_frame_codon_phase_accuracy_pct": 99.5331,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              }
+            ],
+            "overall_9species_aggregate": {
+              "total_1to1_species_gene_pairs": 91219,
+              "recovered_1to1_species_gene_pairs": 86804,
+              "strict_1to1_gene_recall_pct": 95.16,
+              "total_1to1_cds_bp_evaluated": 173253099,
+              "true_orthologous_cds_bp_recalled": 153829519,
+              "strict_1to1_cds_recall_pct": 88.7889,
+              "high_gc_microchrom_cds_recall_pct": 83.0347,
+              "cds_ortholog_precision_pct": 99.4544,
+              "paralog_gene_fdr_pct": 0.5456,
+              "in_frame_codon_phase_accuracy_pct": 99.4786,
+              "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+              "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+            }
+          },
+          "avian_wga_exclusive_regions_audit": {
+            "exclusive_aligned_species_base_pairs": 871443166,
+            "base_sequence_identity_pct": 56.2448,
+            "ncbi_refseq_gene_bracketed_syntenic_pct": 41.9557,
+            "interspersed_transposon_te_pct_in_exclusive": 0.0,
+            "interspersed_transposon_te_pct_in_cactus_shared": 0.0,
+            "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 2259079,
+            "extra_77way_vertebrate_cne_bp_missed_by_cactus": 0
+          }
+        }
+      },
+      "aquChr2": {
+        "export_sec": 107.711,
+        "exported_maf_mb": 23093.54,
+        "maf_validation_3000_blocks": {
+          "checked_blocks": 3000,
+          "checked_rows": 22364,
+          "minus_strand_rows": 5056,
+          "coordinate_or_base_mismatches": 0,
+          "sample_locus": "aquChr2:KN265652v1:138-167"
+        },
+        "biology_vs_cactus": {
+          "reference_species": "aquChr2",
+          "Progressive_Cactus_v4_0_0_17h": {
+            "per_species": [
+              {
+                "target_species": "galGal6",
+                "strict_1to1_genes_total": 12057,
+                "strict_1to1_genes_recovered": 11729,
+                "strict_1to1_gene_recall_pct": 97.2796,
+                "strict_1to1_cds_recall_pct": 94.08,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 98.5541,
+                "paralog_gene_fdr_pct": 1.4459,
+                "in_frame_codon_phase_accuracy_pct": 99.6761,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melGal5",
+                "strict_1to1_genes_total": 10519,
+                "strict_1to1_genes_recovered": 9947,
+                "strict_1to1_gene_recall_pct": 94.5622,
+                "strict_1to1_cds_recall_pct": 88.2492,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.2631,
+                "paralog_gene_fdr_pct": 0.7369,
+                "in_frame_codon_phase_accuracy_pct": 99.7384,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "cotJap2",
+                "strict_1to1_genes_total": 11708,
+                "strict_1to1_genes_recovered": 11382,
+                "strict_1to1_gene_recall_pct": 97.2156,
+                "strict_1to1_cds_recall_pct": 94.473,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 98.9808,
+                "paralog_gene_fdr_pct": 1.0192,
+                "in_frame_codon_phase_accuracy_pct": 99.7213,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falChe1",
+                "strict_1to1_genes_total": 11588,
+                "strict_1to1_genes_recovered": 11300,
+                "strict_1to1_gene_recall_pct": 97.5147,
+                "strict_1to1_cds_recall_pct": 92.3061,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 98.8876,
+                "paralog_gene_fdr_pct": 1.1124,
+                "in_frame_codon_phase_accuracy_pct": 99.7954,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falPer1",
+                "strict_1to1_genes_total": 11695,
+                "strict_1to1_genes_recovered": 11455,
+                "strict_1to1_gene_recall_pct": 97.9478,
+                "strict_1to1_cds_recall_pct": 93.0213,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 98.869,
+                "paralog_gene_fdr_pct": 1.131,
+                "in_frame_codon_phase_accuracy_pct": 99.787,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "ficAlb2",
+                "strict_1to1_genes_total": 11589,
+                "strict_1to1_genes_recovered": 11222,
+                "strict_1to1_gene_recall_pct": 96.8332,
+                "strict_1to1_cds_recall_pct": 92.2508,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.4017,
+                "paralog_gene_fdr_pct": 0.5983,
+                "in_frame_codon_phase_accuracy_pct": 99.788,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "taeGut2",
+                "strict_1to1_genes_total": 10803,
+                "strict_1to1_genes_recovered": 10305,
+                "strict_1to1_gene_recall_pct": 95.3902,
+                "strict_1to1_cds_recall_pct": 89.5099,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.5275,
+                "paralog_gene_fdr_pct": 0.4725,
+                "in_frame_codon_phase_accuracy_pct": 99.6983,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "geoFor1",
+                "strict_1to1_genes_total": 10926,
+                "strict_1to1_genes_recovered": 10430,
+                "strict_1to1_gene_recall_pct": 95.4604,
+                "strict_1to1_cds_recall_pct": 89.6388,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.5228,
+                "paralog_gene_fdr_pct": 0.4772,
+                "in_frame_codon_phase_accuracy_pct": 99.787,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melUnd1",
+                "strict_1to1_genes_total": 9395,
+                "strict_1to1_genes_recovered": 9160,
+                "strict_1to1_gene_recall_pct": 97.4987,
+                "strict_1to1_cds_recall_pct": 92.9658,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.6552,
+                "paralog_gene_fdr_pct": 0.3448,
+                "in_frame_codon_phase_accuracy_pct": 99.8326,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              }
+            ],
+            "overall_9species_aggregate": {
+              "total_1to1_species_gene_pairs": 100280,
+              "recovered_1to1_species_gene_pairs": 96930,
+              "strict_1to1_gene_recall_pct": 96.6594,
+              "total_1to1_cds_bp_evaluated": 192639737,
+              "true_orthologous_cds_bp_recalled": 177015760,
+              "strict_1to1_cds_recall_pct": 91.8895,
+              "high_gc_microchrom_cds_recall_pct": 0.0,
+              "cds_ortholog_precision_pct": 99.161,
+              "paralog_gene_fdr_pct": 0.839,
+              "in_frame_codon_phase_accuracy_pct": 99.7567,
+              "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+              "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+            }
+          },
+          "AvianWGA": {
+            "per_species": [
+              {
+                "target_species": "galGal6",
+                "strict_1to1_genes_total": 12057,
+                "strict_1to1_genes_recovered": 11769,
+                "strict_1to1_gene_recall_pct": 97.6113,
+                "strict_1to1_cds_recall_pct": 93.6904,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.4543,
+                "paralog_gene_fdr_pct": 0.5457,
+                "in_frame_codon_phase_accuracy_pct": 99.5701,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melGal5",
+                "strict_1to1_genes_total": 10519,
+                "strict_1to1_genes_recovered": 9866,
+                "strict_1to1_gene_recall_pct": 93.7922,
+                "strict_1to1_cds_recall_pct": 86.7533,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.3675,
+                "paralog_gene_fdr_pct": 0.6325,
+                "in_frame_codon_phase_accuracy_pct": 99.6041,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "cotJap2",
+                "strict_1to1_genes_total": 11708,
+                "strict_1to1_genes_recovered": 11400,
+                "strict_1to1_gene_recall_pct": 97.3693,
+                "strict_1to1_cds_recall_pct": 93.3134,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.4706,
+                "paralog_gene_fdr_pct": 0.5294,
+                "in_frame_codon_phase_accuracy_pct": 99.5329,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falChe1",
+                "strict_1to1_genes_total": 11588,
+                "strict_1to1_genes_recovered": 11170,
+                "strict_1to1_gene_recall_pct": 96.3928,
+                "strict_1to1_cds_recall_pct": 90.2222,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.4221,
+                "paralog_gene_fdr_pct": 0.5779,
+                "in_frame_codon_phase_accuracy_pct": 99.5884,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "falPer1",
+                "strict_1to1_genes_total": 11695,
+                "strict_1to1_genes_recovered": 11326,
+                "strict_1to1_gene_recall_pct": 96.8448,
+                "strict_1to1_cds_recall_pct": 90.8954,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.4347,
+                "paralog_gene_fdr_pct": 0.5653,
+                "in_frame_codon_phase_accuracy_pct": 99.5808,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "ficAlb2",
+                "strict_1to1_genes_total": 11589,
+                "strict_1to1_genes_recovered": 11140,
+                "strict_1to1_gene_recall_pct": 96.1256,
+                "strict_1to1_cds_recall_pct": 89.9566,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.649,
+                "paralog_gene_fdr_pct": 0.351,
+                "in_frame_codon_phase_accuracy_pct": 99.5857,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "taeGut2",
+                "strict_1to1_genes_total": 10803,
+                "strict_1to1_genes_recovered": 10165,
+                "strict_1to1_gene_recall_pct": 94.0942,
+                "strict_1to1_cds_recall_pct": 86.9723,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.6547,
+                "paralog_gene_fdr_pct": 0.3453,
+                "in_frame_codon_phase_accuracy_pct": 99.5062,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "geoFor1",
+                "strict_1to1_genes_total": 10926,
+                "strict_1to1_genes_recovered": 10372,
+                "strict_1to1_gene_recall_pct": 94.9295,
+                "strict_1to1_cds_recall_pct": 87.9721,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.5764,
+                "paralog_gene_fdr_pct": 0.4236,
+                "in_frame_codon_phase_accuracy_pct": 99.5346,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              },
+              {
+                "target_species": "melUnd1",
+                "strict_1to1_genes_total": 9395,
+                "strict_1to1_genes_recovered": 9058,
+                "strict_1to1_gene_recall_pct": 96.413,
+                "strict_1to1_cds_recall_pct": 90.8807,
+                "high_gc_microchrom_cds_recall_pct": 0.0,
+                "cds_ortholog_precision_pct": 99.7838,
+                "paralog_gene_fdr_pct": 0.2162,
+                "in_frame_codon_phase_accuracy_pct": 99.6756,
+                "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+                "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+              }
+            ],
+            "overall_9species_aggregate": {
+              "total_1to1_species_gene_pairs": 100280,
+              "recovered_1to1_species_gene_pairs": 96266,
+              "strict_1to1_gene_recall_pct": 95.9972,
+              "total_1to1_cds_bp_evaluated": 192639737,
+              "true_orthologous_cds_bp_recalled": 173646742,
+              "strict_1to1_cds_recall_pct": 90.1407,
+              "high_gc_microchrom_cds_recall_pct": 0.0,
+              "cds_ortholog_precision_pct": 99.5298,
+              "paralog_gene_fdr_pct": 0.4702,
+              "in_frame_codon_phase_accuracy_pct": 99.5736,
+              "vertebrate_77way_cne_syntenic_recall_pct": 0.0,
+              "ultraconserved_ucne700_syntenic_recall_pct": 0.0
+            }
+          },
+          "avian_wga_exclusive_regions_audit": {
+            "exclusive_aligned_species_base_pairs": 811286345,
+            "base_sequence_identity_pct": 54.7057,
+            "ncbi_refseq_gene_bracketed_syntenic_pct": 47.464,
+            "interspersed_transposon_te_pct_in_exclusive": 0.0,
+            "interspersed_transposon_te_pct_in_cactus_shared": 0.0,
+            "extra_true_1to1_orthologous_cds_bp_missed_by_cactus": 1688748,
+            "extra_77way_vertebrate_cne_bp_missed_by_cactus": 0
+          }
+        }
+      }
     }
   },
   "neowga_v3_0": {

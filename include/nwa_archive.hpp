@@ -251,10 +251,11 @@ inline void decompress_nwa_blob(
 class NwaArchiveStreamingWriter {
 public:
     static constexpr size_t BLOCKS_PER_CHUNK = 2048;
+    static constexpr size_t CHUNK_ENCODE_BATCH = 64;
     static constexpr size_t IDX_RUN_CAP = 524288; // ~10 MB per sorted spill run!
 
-    NwaArchiveStreamingWriter(const std::string& nwa_path, const std::vector<Genome>& genomes)
-        : path_(nwa_path), tmp_idx_path_(nwa_path + ".idx.tmp")
+    NwaArchiveStreamingWriter(const std::string& nwa_path, const std::vector<Genome>& genomes, bool enable_zstd = true)
+        : path_(nwa_path), tmp_idx_path_(nwa_path + ".idx.tmp"), enable_zstd_(enable_zstd)
     {
         out_.open(path_, std::ios::binary);
         if (!out_) throw std::runtime_error("Cannot open .nwa for writing: " + path_);
@@ -302,6 +303,30 @@ public:
         idx_buf_.reserve(IDX_RUN_CAP);
     }
 
+    NwaArchiveStreamingWriter(
+        const std::string& nwa_path,
+        const unsigned char* raw_header,
+        size_t raw_header_len,
+        const std::vector<size_t>& sp_n_ctgs,
+        bool enable_zstd = true
+    )
+        : path_(nwa_path), tmp_idx_path_(nwa_path + ".idx.tmp"), enable_zstd_(enable_zstd),
+          num_sp_(sp_n_ctgs.size()), sp_n_ctgs_(sp_n_ctgs)
+    {
+        out_.open(path_, std::ios::binary);
+        if (!out_) throw std::runtime_error("Cannot open .nwa for writing: " + path_);
+        io_buf_.resize(8 * 1024 * 1024);
+        out_.rdbuf()->pubsetbuf(io_buf_.data(), static_cast<std::streamsize>(io_buf_.size()));
+
+        tmp_idx_fp_ = std::fopen(tmp_idx_path_.c_str(), "wb+");
+        if (!tmp_idx_fp_) throw std::runtime_error("Cannot open temporary index run file: " + tmp_idx_path_);
+
+        out_.write(reinterpret_cast<const char*>(raw_header), static_cast<std::streamsize>(raw_header_len));
+        cur_off_ = static_cast<uint64_t>(raw_header_len);
+        pending_blocks_.reserve(BLOCKS_PER_CHUNK);
+        idx_buf_.reserve(IDX_RUN_CAP);
+    }
+
     ~NwaArchiveStreamingWriter() {
         if (tmp_idx_fp_) {
             std::fclose(tmp_idx_fp_);
@@ -309,19 +334,24 @@ public:
         }
     }
 
+    void append_block_one(MafBlockRecord&& rec) {
+        if (rec.rows.size() < 2u) return;
+        pending_blocks_.push_back(std::move(rec));
+        if (pending_blocks_.size() >= BLOCKS_PER_CHUNK) {
+            queue_pending_chunk();
+        }
+    }
+
     void append_blocks(std::vector<MafBlockRecord>& recs) {
         for (auto& rec : recs) {
-            if (rec.rows.size() < 2u) continue;
-            pending_blocks_.push_back(std::move(rec));
-            if (pending_blocks_.size() >= BLOCKS_PER_CHUNK) {
-                flush_pending_chunk();
-            }
+            append_block_one(std::move(rec));
         }
         recs.clear();
     }
 
     uint64_t finalize() {
-        if (!pending_blocks_.empty()) flush_pending_chunk();
+        if (!pending_blocks_.empty()) queue_pending_chunk();
+        if (!queued_chunks_.empty()) flush_queued_chunks();
         if (!idx_buf_.empty()) spill_idx_run();
 
         // 1. Write Chunk Directory
@@ -457,40 +487,75 @@ public:
     }
 
 private:
-    void flush_pending_chunk() {
+    void queue_pending_chunk() {
         if (pending_blocks_.empty()) return;
-        uint32_t cid = static_cast<uint32_t>(chunks_.size());
-        for (size_t bi = 0; bi < pending_blocks_.size(); ++bi) {
-            for (const auto& r : pending_blocks_[bi].rows) {
-                idx_buf_.push_back(NwaIndexEntry{
-                    static_cast<uint16_t>(r.sp),
-                    static_cast<uint16_t>(bi),
-                    static_cast<uint32_t>(r.ctg),
-                    r.fwd_start,
-                    r.fwd_end,
-                    cid
-                });
+        queued_chunks_.push_back(std::move(pending_blocks_));
+        pending_blocks_.clear();
+        pending_blocks_.reserve(BLOCKS_PER_CHUNK);
+        if (queued_chunks_.size() >= CHUNK_ENCODE_BATCH) {
+            flush_queued_chunks();
+        }
+    }
+
+    void flush_queued_chunks() {
+        const size_t K = queued_chunks_.size();
+        if (K == 0u) return;
+
+        std::vector<std::vector<uint8_t>> batch_comp(K);
+        std::vector<uint32_t> batch_raw_sz(K, 0u);
+        std::vector<uint8_t> batch_codec(K, 0u);
+
+        #pragma omp parallel if(K > 1u)
+        {
+            std::vector<uint8_t> raw_loc;
+            #pragma omp for schedule(dynamic, 1)
+            for (size_t k = 0; k < K; ++k) {
+                encode_nwa_raw_chunk(queued_chunks_[k], raw_loc);
+                batch_raw_sz[k] = static_cast<uint32_t>(raw_loc.size());
+                if (enable_zstd_) {
+                    uint8_t cd = 0u;
+                    compress_nwa_blob(raw_loc, batch_comp[k], cd);
+                    batch_codec[k] = cd;
+                } else {
+                    batch_comp[k] = raw_loc;
+                    batch_codec[k] = 0u;
+                }
             }
         }
-        if (idx_buf_.size() >= IDX_RUN_CAP) spill_idx_run();
 
-        encode_nwa_raw_chunk(pending_blocks_, raw_buf_);
-        uint8_t codec = 0u;
-        compress_nwa_blob(raw_buf_, comp_buf_, codec);
+        // Deterministic sequential chunk emission & index collection -> 100% thread-count SHA-256 invariant!
+        for (size_t k = 0; k < K; ++k) {
+            uint32_t cid = static_cast<uint32_t>(chunks_.size());
+            const auto& blks = queued_chunks_[k];
+            for (size_t bi = 0; bi < blks.size(); ++bi) {
+                for (const auto& r : blks[bi].rows) {
+                    idx_buf_.push_back(NwaIndexEntry{
+                        static_cast<uint16_t>(r.sp),
+                        static_cast<uint16_t>(bi),
+                        static_cast<uint32_t>(r.ctg),
+                        r.fwd_start,
+                        r.fwd_end,
+                        cid
+                    });
+                }
+            }
+            if (idx_buf_.size() >= IDX_RUN_CAP) spill_idx_run();
 
-        NwaChunkMeta meta{};
-        meta.byte_offset = cur_off_;
-        meta.comp_size = static_cast<uint32_t>(comp_buf_.size());
-        meta.raw_size = static_cast<uint32_t>(raw_buf_.size());
-        meta.n_blocks = static_cast<uint16_t>(pending_blocks_.size());
-        meta.codec = codec;
-        chunks_.push_back(meta);
+            NwaChunkMeta meta{};
+            meta.byte_offset = cur_off_;
+            meta.comp_size = static_cast<uint32_t>(batch_comp[k].size());
+            meta.raw_size = batch_raw_sz[k];
+            meta.n_blocks = static_cast<uint16_t>(blks.size());
+            meta.codec = batch_codec[k];
+            chunks_.push_back(meta);
 
-        if (!comp_buf_.empty()) {
-            out_.write(reinterpret_cast<const char*>(comp_buf_.data()), static_cast<std::streamsize>(comp_buf_.size()));
-            cur_off_ += comp_buf_.size();
+            if (!batch_comp[k].empty()) {
+                out_.write(reinterpret_cast<const char*>(batch_comp[k].data()),
+                           static_cast<std::streamsize>(batch_comp[k].size()));
+                cur_off_ += batch_comp[k].size();
+            }
         }
-        pending_blocks_.clear();
+        queued_chunks_.clear();
     }
 
     void spill_idx_run() {
@@ -506,6 +571,7 @@ private:
 
     std::string path_;
     std::string tmp_idx_path_;
+    bool enable_zstd_ = true;
     std::ofstream out_;
     std::vector<char> io_buf_;
     FILE* tmp_idx_fp_ = nullptr;
@@ -514,7 +580,7 @@ private:
     uint64_t cur_off_ = 0;
 
     std::vector<MafBlockRecord> pending_blocks_;
-    std::vector<uint8_t> raw_buf_, comp_buf_;
+    std::vector<std::vector<MafBlockRecord>> queued_chunks_;
     std::vector<NwaChunkMeta> chunks_;
     std::vector<NwaIndexEntry> idx_buf_;
     std::vector<std::pair<uint64_t, uint64_t>> run_bounds_;
@@ -609,6 +675,7 @@ public:
             flat += static_cast<size_t>(nc);
         }
         sp_ctg_base[static_cast<size_t>(N)] = flat;
+        header_size_ = pos;
 
         chunks_ptr_ = reinterpret_cast<const NwaChunkMeta*>(base_ + footer.chunk_dir_offset);
         ctg_ranges_ptr_ = reinterpret_cast<const uint64_t*>(base_ + footer.ctg_range_dir_offset);
@@ -668,10 +735,14 @@ public:
         decode_nwa_raw_chunk(raw_scratch.data(), raw_scratch.size(), ctg_sizes_by_sp, out_blks);
     }
 
+    const unsigned char* raw_header_ptr() const noexcept { return base_; }
+    size_t raw_header_size() const noexcept { return header_size_; }
+
 private:
     std::string path_;
     int fd_ = -1;
     size_t file_size_ = 0;
+    size_t header_size_ = 0;
     const unsigned char* base_ = nullptr;
     const NwaChunkMeta* chunks_ptr_ = nullptr;
     const uint64_t* ctg_ranges_ptr_ = nullptr;
@@ -1083,6 +1154,820 @@ inline ReprojectStats export_nwa_pairwise(
     st.flipped_minus_blocks = tot_flip;
     st.ref_aligned_bp = tot_ref_bp;
     return st;
+}
+
+// ============================================================================
+// NeoWGA v3.1 — Exact Bottom-Up DAG Transitive Block Row Stitcher:
+//   - Reconciles secondary-wave & Phase-B short-contig rescue blocks (`B_p`)
+//     onto higher-multiplicity pan-pillar backbone blocks (`B_m`) across shared
+//     pivot coordinates `(sp_h, ctg_h, [ov_s, ov_e))` in strict topological rank
+//     order (`rank(B_p) < rank(B_m)` -> `k`-hop transitive closure, zero cycles!).
+//   - Preserves 100% of ungapped base sequences, forward coordinates, strands,
+//     1-to-1 per-block species uniqueness, and cryptographic SHA-256 invariance
+//     across input species permutations and OpenMP thread counts!
+// ============================================================================
+struct NwaStitchStats {
+    uint64_t final_blocks = 0;
+    uint64_t final_aln_cols = 0;
+    uint64_t final_cons_cols = 0;
+    uint64_t final_uce_cnt = 0;
+    uint64_t final_uce_bp = 0;
+    uint64_t stitched_rows = 0;
+    uint64_t absorbed_blocks = 0;
+    uint64_t nwa_bytes = 0;
+};
+
+inline void recompute_maf_block_metrics_v31(MafBlockRecord& blk) {
+    if (blk.rows.empty()) {
+        blk.n_cols = 0;
+        blk.conserved_cols = 0;
+        blk.score = 0;
+        return;
+    }
+    const size_t R = blk.rows.size();
+    const size_t C = blk.rows[0].gapped_seq.size();
+    std::vector<uint8_t> keep_col(C, 0u);
+    size_t kept_c = 0;
+    for (size_t c = 0; c < C; ++c) {
+        for (size_t r = 0; r < R; ++r) {
+            if (blk.rows[r].gapped_seq[c] != '-') {
+                keep_col[c] = 1u;
+                ++kept_c;
+                break;
+            }
+        }
+    }
+    if (kept_c < C) {
+        for (size_t r = 0; r < R; ++r) {
+            std::string ng;
+            ng.reserve(kept_c);
+            const std::string& og = blk.rows[r].gapped_seq;
+            for (size_t c = 0; c < C; ++c) {
+                if (keep_col[c]) ng.push_back(og[c]);
+            }
+            blk.rows[r].gapped_seq = std::move(ng);
+        }
+    }
+    blk.n_cols = static_cast<uint32_t>(kept_c);
+
+    std::sort(blk.rows.begin(), blk.rows.end(), [](const MafRow& a, const MafRow& b) {
+        return a.sp < b.sp;
+    });
+
+    uint32_t cons = 0;
+    int64_t sc = 0;
+    for (size_t c = 0; c < kept_c; ++c) {
+        uint32_t cnt[4] = {0, 0, 0, 0};
+        uint32_t nb = 0;
+        for (size_t r = 0; r < R; ++r) {
+            uint8_t b2 = char_to_2bit(blk.rows[r].gapped_seq[c]);
+            if (b2 < 4u) {
+                ++cnt[b2];
+                ++nb;
+            }
+        }
+        if (nb >= 2u) {
+            uint32_t mx = std::max({cnt[0], cnt[1], cnt[2], cnt[3]});
+            if (mx * 5u >= nb * 4u) ++cons;
+            sc += static_cast<int64_t>(mx) * 90ll - static_cast<int64_t>(nb - mx) * 40ll;
+        }
+    }
+    blk.conserved_cols = cons;
+    blk.score = std::max<int64_t>(100, sc);
+}
+
+inline bool slice_block_cols_v31(
+    const MafBlockRecord& blk,
+    size_t c_beg,
+    size_t c_end,
+    MafBlockRecord& out
+) {
+    out.rows.clear();
+    out.n_cols = 0;
+    out.conserved_cols = 0;
+    out.score = 0;
+    if (c_beg >= c_end || c_end > blk.n_cols || blk.rows.size() < 2u) return false;
+
+    out.rows.reserve(blk.rows.size());
+    for (const auto& r : blk.rows) {
+        const std::string& gs = r.gapped_seq;
+        if (gs.size() != blk.n_cols) return false;
+        uint32_t lb = 0, mb = 0, rb = 0;
+        for (size_t c = 0; c < c_beg; ++c)        if (gs[c] != '-') ++lb;
+        for (size_t c = c_beg; c < c_end; ++c)    if (gs[c] != '-') ++mb;
+        for (size_t c = c_end; c < blk.n_cols; ++c) if (gs[c] != '-') ++rb;
+        if (lb + mb + rb != (r.fwd_end - r.fwd_start)) return false;
+        if (mb == 0u) continue;
+
+        MafRow nr;
+        nr.sp = r.sp;
+        nr.ctg = r.ctg;
+        nr.src_size = r.src_size;
+        nr.strand = r.strand;
+        if (r.strand == '+') {
+            nr.fwd_start = r.fwd_start + lb;
+            nr.fwd_end   = r.fwd_start + lb + mb;
+        } else {
+            nr.fwd_start = r.fwd_start + rb;
+            nr.fwd_end   = r.fwd_end - lb;
+        }
+        nr.gapped_seq = gs.substr(c_beg, c_end - c_beg);
+        out.rows.push_back(std::move(nr));
+    }
+    if (out.rows.size() < 2u) {
+        out.rows.clear();
+        return false;
+    }
+    recompute_maf_block_metrics_v31(out);
+    return (out.n_cols > 0u && out.rows.size() >= 2u);
+}
+
+inline int find_sp_row_v31(const MafBlockRecord& blk, int sp) noexcept {
+    for (size_t i = 0; i < blk.rows.size(); ++i) {
+        if (blk.rows[i].sp == sp) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// Map forward interval `[sub_fs, sub_fe)` of `blk.rows[r_idx]` to `[c_first, c_last_incl]`
+inline bool map_row_fwd_to_cols_v31(
+    const MafBlockRecord& blk,
+    size_t r_idx,
+    uint32_t sub_fs,
+    uint32_t sub_fe,
+    size_t& out_c_first,
+    size_t& out_c_last_incl
+) noexcept {
+    const auto& r = blk.rows[r_idx];
+    if (sub_fs < r.fwd_start || sub_fe > r.fwd_end || sub_fe <= sub_fs) return false;
+    uint32_t u_beg = (r.strand == '+') ? (sub_fs - r.fwd_start) : (r.fwd_end - sub_fe);
+    uint32_t u_end = (r.strand == '+') ? (sub_fe - r.fwd_start) : (r.fwd_end - sub_fs);
+    const std::string& gs = r.gapped_seq;
+    uint32_t u = 0;
+    bool got_f = false, got_l = false;
+    for (size_t c = 0; c < gs.size(); ++c) {
+        if (gs[c] == '-') continue;
+        if (u == u_beg) { out_c_first = c; got_f = true; }
+        if (u + 1u == u_end) { out_c_last_incl = c; got_l = true; break; }
+        ++u;
+    }
+    return got_f && got_l && (out_c_first <= out_c_last_incl);
+}
+
+// Merge missing species rows from `donor_slice` into `tm_mid` via shared `host_sp` row covering identical `[sub_fs, sub_fe)`
+inline bool merge_missing_rows_via_pivot_v31(
+    MafBlockRecord& tm_mid,
+    int host_sp,
+    MafBlockRecord donor_slice,
+    uint32_t& out_added_rows,
+    bool& out_fully_absorbed
+) {
+    out_added_rows = 0u;
+    out_fully_absorbed = false;
+    int im = find_sp_row_v31(tm_mid, host_sp);
+    int ip = find_sp_row_v31(donor_slice, host_sp);
+    if (im < 0 || ip < 0) return false;
+
+    const auto& hm_pre = tm_mid.rows[static_cast<size_t>(im)];
+    const auto& hp_pre = donor_slice.rows[static_cast<size_t>(ip)];
+    if (hm_pre.ctg != hp_pre.ctg || hm_pre.fwd_start != hp_pre.fwd_start || hm_pre.fwd_end != hp_pre.fwd_end) {
+        return false;
+    }
+    const uint32_t K = hm_pre.fwd_end - hm_pre.fwd_start;
+    if (K < 18u) return false;
+
+    if (hp_pre.strand != hm_pre.strand) {
+        std::string rc_tmp;
+        for (auto& dr : donor_slice.rows) {
+            dr.strand = (dr.strand == '+') ? '-' : '+';
+            revcomp_maf_seq(dr.gapped_seq, rc_tmp);
+            dr.gapped_seq = std::move(rc_tmp);
+        }
+    }
+
+    // Verify syntenic consistency across ALL species already shared between `tm_mid` and `donor_slice`!
+    std::vector<size_t> add_indices;
+    add_indices.reserve(donor_slice.rows.size());
+    bool all_non_added_consistent = true;
+
+    const std::string& hp_seq = donor_slice.rows[static_cast<size_t>(ip)].gapped_seq;
+    for (size_t di = 0; di < donor_slice.rows.size(); ++di) {
+        if (static_cast<int>(di) == ip) continue;
+        const auto& dr = donor_slice.rows[di];
+        int ex_i = find_sp_row_v31(tm_mid, dr.sp);
+        if (ex_i >= 0) {
+            const auto& mr = tm_mid.rows[static_cast<size_t>(ex_i)];
+            if (mr.ctg != dr.ctg || mr.strand != dr.strand ||
+                mr.fwd_start > dr.fwd_end + 12000u || dr.fwd_start > mr.fwd_end + 12000u) {
+                return false; // Paralogous/non-syntenic collision -> abort stitch completely!
+            }
+            continue;
+        }
+        uint32_t d_len = dr.fwd_end - dr.fwd_start;
+        if (d_len < 16u) {
+            all_non_added_consistent = false;
+            continue;
+        }
+        uint32_t aln_pairs = 0, matches = 0;
+        for (size_t c = 0; c < donor_slice.n_cols; ++c) {
+            char ch_h = hp_seq[c], ch_d = dr.gapped_seq[c];
+            if (ch_h != '-' && ch_d != '-' && ch_h != 'N' && ch_d != 'N') {
+                ++aln_pairs;
+                if (ch_h == ch_d) ++matches;
+            }
+        }
+        if (aln_pairs < 18u || matches * 100u < aln_pairs * 60u) {
+            all_non_added_consistent = false;
+            continue;
+        }
+        add_indices.push_back(di);
+    }
+    if (add_indices.empty()) return false;
+
+    // Reject low-complexity / homopolymer-satellite pivot spans (e.g. `TTTTTAGGGGGAAAAAT` contig-end repeats)
+    const std::string& hm_seq = tm_mid.rows[static_cast<size_t>(im)].gapped_seq;
+    uint32_t cnt_m = 0, cnt_p = 0;
+    uint32_t base_cnt[4] = {0, 0, 0, 0};
+    uint32_t homo_bp = 0, cur_run = 0;
+    char prev_b = 0;
+    for (char ch : hm_seq) {
+        if (ch == '-') continue;
+        ++cnt_m;
+        uint8_t b2 = char_to_2bit(ch);
+        if (b2 < 4u) ++base_cnt[b2];
+        if (ch == prev_b) {
+            ++cur_run;
+            if (cur_run == 5u) homo_bp += 5u;
+            else if (cur_run > 5u) ++homo_bp;
+        } else {
+            prev_b = ch;
+            cur_run = 1u;
+        }
+    }
+    for (char ch : hp_seq) if (ch != '-') ++cnt_p;
+    if (cnt_m != K || cnt_p != K) return false;
+    uint32_t max_single_b = std::max({base_cnt[0], base_cnt[1], base_cnt[2], base_cnt[3]});
+    if (max_single_b * 100u > K * 56u || homo_bp * 100u > K * 28u) return false;
+
+    const size_t M_old = tm_mid.rows.size();
+    const size_t M_add = add_indices.size();
+    const size_t donor_total_rows = donor_slice.rows.size();
+    // Require shared non-added rows to agree on `(ctg, strand, overlapping locus)`; multi-row clade blocks
+    // donate missing species rows without deleting the donor block (`out_fully_absorbed` requires 1-pivot)!
+    if (!all_non_added_consistent) return false;
+    std::vector<std::string> new_m_seqs(M_old);
+    std::vector<std::string> new_d_seqs(M_add);
+    size_t est_cols = std::max(tm_mid.n_cols, donor_slice.n_cols) + 16u;
+    for (auto& s : new_m_seqs) s.reserve(est_cols);
+    for (auto& s : new_d_seqs) s.reserve(est_cols);
+
+    size_t cm = 0, cp = 0;
+    const size_t ncm = hm_seq.size(), ncp = hp_seq.size();
+    for (uint32_t k = 0; k <= K; ++k) {
+        size_t cm0 = cm;
+        while (cm < ncm && hm_seq[cm] == '-') ++cm;
+        size_t gm = cm - cm0;
+
+        size_t cp0 = cp;
+        while (cp < ncp && hp_seq[cp] == '-') ++cp;
+        size_t gp = cp - cp0;
+
+        size_t gw = std::max(gm, gp);
+        if (gw > 0u) {
+            for (size_t r = 0; r < M_old; ++r) {
+                if (gm > 0u) new_m_seqs[r].append(tm_mid.rows[r].gapped_seq, cm0, gm);
+                if (gw > gm) new_m_seqs[r].append(gw - gm, '-');
+            }
+            for (size_t a = 0; a < M_add; ++a) {
+                const auto& dgs = donor_slice.rows[add_indices[a]].gapped_seq;
+                if (gp > 0u) new_d_seqs[a].append(dgs, cp0, gp);
+                if (gw > gp) new_d_seqs[a].append(gw - gp, '-');
+            }
+        }
+        if (k < K) {
+            for (size_t r = 0; r < M_old; ++r) new_m_seqs[r].push_back(tm_mid.rows[r].gapped_seq[cm]);
+            for (size_t a = 0; a < M_add; ++a) new_d_seqs[a].push_back(donor_slice.rows[add_indices[a]].gapped_seq[cp]);
+            ++cm;
+            ++cp;
+        }
+    }
+
+    for (size_t r = 0; r < M_old; ++r) {
+        tm_mid.rows[r].gapped_seq = std::move(new_m_seqs[r]);
+    }
+    for (size_t a = 0; a < M_add; ++a) {
+        MafRow nr = donor_slice.rows[add_indices[a]];
+        nr.gapped_seq = std::move(new_d_seqs[a]);
+        tm_mid.rows.push_back(std::move(nr));
+    }
+    recompute_maf_block_metrics_v31(tm_mid);
+    out_added_rows = static_cast<uint32_t>(M_add);
+    // Strict Monotonic Recall Guarantee: ONLY mark donor as absorbable when `host_sp` was the SOLE shared
+    // species (`M_add + 1 == donor_total_rows`), so zero bases of any shared third species are ever lost!
+    out_fully_absorbed = all_non_added_consistent && (M_add + 1u == donor_total_rows);
+    return true;
+}
+
+inline void coalesce_adjacent_subblocks_v31(std::vector<MafBlockRecord>& blks) {
+    if (blks.size() <= 1u) return;
+    size_t w = 0;
+    for (size_t i = 1; i < blks.size(); ++i) {
+        auto& prev = blks[w];
+        auto& cur  = blks[i];
+        bool ok = (prev.rows.size() == cur.rows.size() && prev.n_cols + cur.n_cols <= 3072u);
+        if (ok) {
+            for (size_t r = 0; r < cur.rows.size(); ++r) {
+                const auto& pr = prev.rows[r];
+                const auto& cr = cur.rows[r];
+                if (pr.sp != cr.sp || pr.ctg != cr.ctg || pr.strand != cr.strand) { ok = false; break; }
+                if (pr.strand == '+' && pr.fwd_end != cr.fwd_start) { ok = false; break; }
+                if (pr.strand == '-' && pr.fwd_start != cr.fwd_end) { ok = false; break; }
+            }
+        }
+        if (ok) {
+            prev.n_cols += cur.n_cols;
+            prev.conserved_cols += cur.conserved_cols;
+            prev.score += cur.score;
+            for (size_t r = 0; r < cur.rows.size(); ++r) {
+                if (prev.rows[r].strand == '+') prev.rows[r].fwd_end = cur.rows[r].fwd_end;
+                else                            prev.rows[r].fwd_start = cur.rows[r].fwd_start;
+                prev.rows[r].gapped_seq += cur.rows[r].gapped_seq;
+            }
+        } else {
+            if (++w != i) blks[w] = std::move(cur);
+        }
+    }
+    blks.resize(w + 1u);
+}
+
+// Split a single `MafBlockRecord` cleanly around `[s0, s1)` on `host_sp` without losing any row's bases!
+inline bool split_target_around_span_v31(
+    const MafBlockRecord& blk,
+    int host_sp,
+    uint32_t s0,
+    uint32_t s1,
+    bool& has_left,
+    MafBlockRecord& out_left,
+    MafBlockRecord& out_mid,
+    bool& has_right,
+    MafBlockRecord& out_right
+) {
+    has_left = false;
+    has_right = false;
+    int hi = find_sp_row_v31(blk, host_sp);
+    if (hi < 0) return false;
+    const auto& hr = blk.rows[static_cast<size_t>(hi)];
+    if (s0 < hr.fwd_start || s1 > hr.fwd_end || s1 <= s0) return false;
+
+    size_t c_first = 0, c_last = 0;
+    if (!map_row_fwd_to_cols_v31(blk, static_cast<size_t>(hi), s0, s1, c_first, c_last)) return false;
+
+    const bool need_col_l = (hr.strand == '+') ? (s0 > hr.fwd_start) : (s1 < hr.fwd_end);
+    const bool need_col_r = (hr.strand == '+') ? (s1 < hr.fwd_end) : (s0 > hr.fwd_start);
+    size_t mid_beg = need_col_l ? c_first : 0u;
+    size_t mid_end = need_col_r ? (c_last + 1u) : static_cast<size_t>(blk.n_cols);
+
+    // Ensure every existing row's bases outside `[mid_beg, mid_end)` land in a valid >= 2-row sub-block!
+    if (need_col_l && mid_beg > 0u) {
+        if (!slice_block_cols_v31(blk, 0u, mid_beg, out_left)) return false;
+        // Verify zero orphan single-row bases were dropped in `[0, mid_beg)`
+        size_t non_empty_l = 0;
+        for (const auto& r : blk.rows) {
+            for (size_t c = 0; c < mid_beg; ++c) {
+                if (r.gapped_seq[c] != '-') { ++non_empty_l; break; }
+            }
+        }
+        if (non_empty_l != out_left.rows.size()) return false;
+        has_left = true;
+    }
+    if (need_col_r && mid_end < blk.n_cols) {
+        if (!slice_block_cols_v31(blk, mid_end, blk.n_cols, out_right)) return false;
+        size_t non_empty_r = 0;
+        for (const auto& r : blk.rows) {
+            for (size_t c = mid_end; c < blk.n_cols; ++c) {
+                if (r.gapped_seq[c] != '-') { ++non_empty_r; break; }
+            }
+        }
+        if (non_empty_r != out_right.rows.size()) return false;
+        has_right = true;
+    }
+    if (!slice_block_cols_v31(blk, mid_beg, mid_end, out_mid)) return false;
+    size_t non_empty_m = 0;
+    for (const auto& r : blk.rows) {
+        for (size_t c = mid_beg; c < mid_end; ++c) {
+            if (r.gapped_seq[c] != '-') { ++non_empty_m; break; }
+        }
+    }
+    if (non_empty_m != out_mid.rows.size()) return false;
+    return true;
+}
+
+inline NwaStitchStats reconcile_and_stitch_nwa_archive(
+    const std::string& pre_nwa_path,
+    const std::string& final_nwa_path,
+    const std::vector<Genome>* opt_genomes = nullptr
+) {
+    (void)opt_genomes;
+    NwaStitchStats stats;
+    MappedNwaArchive pre(pre_nwa_path);
+    const size_t C = static_cast<size_t>(pre.footer.num_chunks);
+    const size_t N = pre.species.size();
+    std::vector<size_t> sp_n_ctgs(N);
+    for (size_t s = 0; s < N; ++s) sp_n_ctgs[s] = pre.species[s].ctg_names.size();
+
+    if (C == 0u) {
+        NwaArchiveStreamingWriter wr(final_nwa_path, pre.raw_header_ptr(), pre.raw_header_size(), sp_n_ctgs, true);
+        stats.nwa_bytes = wr.finalize();
+        return stats;
+    }
+
+    // 1. Scan `pre`'s memory-mapped index (`O(B)`, zero chunk decompression!) for per-block species bitsets & ranks
+    const size_t max_gid = C * NwaArchiveStreamingWriter::BLOCKS_PER_CHUNK;
+    const size_t W = (N + 63u) >> 6;
+    std::vector<uint16_t> blk_n_rows(max_gid, 0u);
+    std::vector<uint32_t> blk_q_sum(max_gid, 0u);
+    std::vector<uint64_t> blk_sp_words(max_gid * W, 0ull);
+    std::vector<uint32_t> q_milli(N, 0u);
+    for (size_t s = 0; s < N; ++s) {
+        q_milli[s] = static_cast<uint32_t>(std::llround(std::max(0.0, pre.species[s].quality_weight) * 1000.0));
+    }
+
+    for (size_t s = 0; s < N; ++s) {
+        auto [lo, hi] = pre.sp_index_range(static_cast<int>(s));
+        const size_t w_i = s >> 6;
+        const uint64_t bit = 1ULL << (s & 63u);
+        for (uint64_t idx = lo; idx < hi; ++idx) {
+            NwaIndexEntry e = pre.index_at(idx);
+            size_t gid = (static_cast<size_t>(e.chunk_id) << 11) | e.blk_in_chunk;
+            if (gid >= max_gid) continue;
+            uint64_t& wd = blk_sp_words[gid * W + w_i];
+            if ((wd & bit) == 0ull) {
+                wd |= bit;
+                ++blk_n_rows[gid];
+                blk_q_sum[gid] += q_milli[s];
+            }
+        }
+    }
+
+    auto blk_higher_rank = [&](uint32_t ga, uint32_t gb) noexcept -> bool {
+        if (blk_n_rows[ga] != blk_n_rows[gb]) return blk_n_rows[ga] > blk_n_rows[gb];
+        if (blk_q_sum[ga]  != blk_q_sum[gb])  return blk_q_sum[ga]  > blk_q_sum[gb];
+        return ga < gb;
+    };
+    auto has_missing_sp = [&](uint32_t gp, uint32_t gm) noexcept -> bool {
+        const uint64_t* wp = blk_sp_words.data() + static_cast<size_t>(gp) * W;
+        const uint64_t* wm = blk_sp_words.data() + static_cast<size_t>(gm) * W;
+        for (size_t w = 0; w < W; ++w) {
+            if ((wp[w] & ~wm[w]) != 0ull) return true;
+        }
+        return false;
+    };
+
+    // 2. Parallel sweep-line overlap discovery across all `(sp_h, ctg_h)` index slices
+    struct CtgSliceTask { int sp; int ctg; uint64_t lo, hi; };
+    std::vector<CtgSliceTask> tasks;
+    for (size_t s = 0; s < N; ++s) {
+        for (size_t c = 0; c < pre.species[s].ctg_names.size(); ++c) {
+            auto [lo, hi] = pre.ctg_index_range(static_cast<int>(s), static_cast<int>(c));
+            if (hi > lo + 1ull) tasks.push_back(CtgSliceTask{static_cast<int>(s), static_cast<int>(c), lo, hi});
+        }
+    }
+
+    struct CandEdge {
+        uint32_t gid_p;
+        uint32_t gid_m;
+        uint16_t sp_h;
+        uint16_t pad;
+        uint32_t ov_s;
+        uint32_t ov_e;
+    };
+
+    int n_thr = std::max(1, omp_get_max_threads());
+    std::vector<std::vector<CandEdge>> tls_edges(static_cast<size_t>(n_thr));
+    if (N >= 3u && !tasks.empty()) {
+        #pragma omp parallel num_threads(n_thr)
+        {
+            int tid = omp_get_thread_num();
+            auto& out_e = tls_edges[static_cast<size_t>(tid)];
+            std::vector<NwaIndexEntry> active;
+            active.reserve(32);
+
+            #pragma omp for schedule(dynamic, 16)
+            for (size_t ti = 0; ti < tasks.size(); ++ti) {
+                const auto& tk = tasks[ti];
+                active.clear();
+                for (uint64_t idx = tk.lo; idx < tk.hi; ++idx) {
+                    NwaIndexEntry cur = pre.index_at(idx);
+                    uint32_t gc = (cur.chunk_id << 11) | cur.blk_in_chunk;
+                    size_t aw = 0;
+                    for (size_t ai = 0; ai < active.size(); ++ai) {
+                        if (active[ai].fwd_end > cur.fwd_start + 17u) {
+                            active[aw++] = active[ai];
+                        }
+                    }
+                    active.resize(aw);
+
+                    if (active.size() <= 4u) {
+                        for (const auto& a : active) {
+                            uint32_t ga = (a.chunk_id << 11) | a.blk_in_chunk;
+                            if (ga == gc) continue;
+                            uint32_t ov_s = std::max(a.fwd_start, cur.fwd_start);
+                            uint32_t ov_e = std::min(a.fwd_end, cur.fwd_end);
+                            if (ov_e <= ov_s + 29u) continue;
+                            uint32_t ov_l = ov_e - ov_s;
+                            uint32_t gm = ga, gp = gc;
+                            uint32_t m_span = a.fwd_end - a.fwd_start, p_span = cur.fwd_end - cur.fwd_start;
+                            if (!blk_higher_rank(gm, gp)) {
+                                std::swap(gm, gp);
+                                std::swap(m_span, p_span);
+                            }
+                            if (static_cast<uint64_t>(ov_l) * 100ull < static_cast<uint64_t>(p_span) * 72ull &&
+                                static_cast<uint64_t>(ov_l) * 100ull < static_cast<uint64_t>(m_span) * 65ull) {
+                                continue;
+                            }
+                            if (has_missing_sp(gp, gm)) {
+                                out_e.push_back(CandEdge{gp, gm, static_cast<uint16_t>(tk.sp), 0u, ov_s, ov_e});
+                            }
+                        }
+                    }
+                    active.push_back(cur);
+                }
+            }
+        }
+    }
+    std::vector<uint64_t>().swap(blk_sp_words);
+
+    size_t tot_cand = 0;
+    for (const auto& v : tls_edges) tot_cand += v.size();
+    std::vector<CandEdge> all_edges;
+    all_edges.reserve(tot_cand);
+    for (auto& v : tls_edges) {
+        all_edges.insert(all_edges.end(), v.begin(), v.end());
+        std::vector<CandEdge>().swap(v);
+    }
+
+    // 3. Canonical per-donor non-overlapping interval selection
+    std::sort(all_edges.begin(), all_edges.end(), [&](const CandEdge& a, const CandEdge& b) {
+        if (a.gid_p != b.gid_p) return a.gid_p < b.gid_p;
+        if (blk_n_rows[a.gid_m] != blk_n_rows[b.gid_m]) return blk_n_rows[a.gid_m] > blk_n_rows[b.gid_m];
+        if (blk_q_sum[a.gid_m]  != blk_q_sum[b.gid_m])  return blk_q_sum[a.gid_m]  > blk_q_sum[b.gid_m];
+        if (q_milli[a.sp_h]     != q_milli[b.sp_h])     return q_milli[a.sp_h]     > q_milli[b.sp_h];
+        uint32_t la = a.ov_e - a.ov_s, lb = b.ov_e - b.ov_s;
+        if (la != lb) return la > lb;
+        if (a.gid_m != b.gid_m) return a.gid_m < b.gid_m;
+        if (a.sp_h != b.sp_h) return a.sp_h < b.sp_h;
+        return a.ov_s < b.ov_s;
+    });
+
+    std::vector<CandEdge> sel_edges;
+    sel_edges.reserve(all_edges.size() / 2u + 16u);
+    std::vector<uint32_t> active_gids;
+    constexpr size_t MAX_SEL_EDGES = 2500000u;
+
+    size_t ei = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> cov_p;
+    std::vector<uint32_t> used_m;
+    while (ei < all_edges.size() && sel_edges.size() < MAX_SEL_EDGES) {
+        uint32_t gp = all_edges[ei].gid_p;
+        size_t ej = ei + 1u;
+        while (ej < all_edges.size() && all_edges[ej].gid_p == gp) ++ej;
+
+        uint16_t best_sp_h = all_edges[ei].sp_h;
+        cov_p.clear();
+        used_m.clear();
+        bool any_for_gp = false;
+        for (size_t k = ei; k < ej; ++k) {
+            const auto& ce = all_edges[k];
+            if (ce.sp_h != best_sp_h) continue;
+            if (std::find(used_m.begin(), used_m.end(), ce.gid_m) != used_m.end()) continue;
+            uint32_t ns = ce.ov_s, ne = ce.ov_e;
+            bool conflict = false;
+            for (const auto& [cs, ce_prev] : cov_p) {
+                if (ne <= cs || ns >= ce_prev) continue;
+                if (ns >= cs && ne <= ce_prev) { conflict = true; break; }
+                if (ns < cs && ne > ce_prev)   { conflict = true; break; }
+                if (ns < cs) ne = cs;
+                else         ns = ce_prev;
+            }
+            if (conflict || ne <= ns + 17u) continue;
+            cov_p.push_back({ns, ne});
+            used_m.push_back(ce.gid_m);
+            sel_edges.push_back(CandEdge{gp, ce.gid_m, best_sp_h, 0u, ns, ne});
+            active_gids.push_back(ce.gid_m);
+            any_for_gp = true;
+        }
+        if (any_for_gp) active_gids.push_back(gp);
+        ei = ej;
+    }
+    std::vector<CandEdge>().swap(all_edges);
+
+    // 4. Parallel decode participating blocks into `active_sub_blks`
+    std::sort(active_gids.begin(), active_gids.end());
+    active_gids.erase(std::unique(active_gids.begin(), active_gids.end()), active_gids.end());
+    const size_t K_act = active_gids.size();
+    std::vector<std::vector<MafBlockRecord>> active_sub_blks(K_act);
+
+    auto slot_of_gid = [&](uint32_t gid) noexcept -> size_t {
+        auto it = std::lower_bound(active_gids.begin(), active_gids.end(), gid);
+        if (it != active_gids.end() && *it == gid) return static_cast<size_t>(it - active_gids.begin());
+        return K_act;
+    };
+
+    if (K_act > 0u) {
+        std::vector<std::pair<uint32_t, std::pair<size_t, size_t>>> chunk_spans;
+        size_t a0 = 0;
+        while (a0 < K_act) {
+            uint32_t cid = active_gids[a0] >> 11;
+            size_t a1 = a0 + 1u;
+            while (a1 < K_act && (active_gids[a1] >> 11) == cid) ++a1;
+            chunk_spans.push_back({cid, {a0, a1}});
+            a0 = a1;
+        }
+
+        #pragma omp parallel
+        {
+            std::vector<uint8_t> raw_buf;
+            std::vector<MafBlockRecord> blks;
+            #pragma omp for schedule(dynamic, 4)
+            for (size_t ci = 0; ci < chunk_spans.size(); ++ci) {
+                uint32_t cid = chunk_spans[ci].first;
+                auto [s_beg, s_end] = chunk_spans[ci].second;
+                pre.decode_chunk(cid, raw_buf, blks);
+                for (size_t s = s_beg; s < s_end; ++s) {
+                    uint32_t bi = active_gids[s] & 2047u;
+                    if (bi < blks.size()) {
+                        active_sub_blks[s].push_back(std::move(blks[bi]));
+                    }
+                }
+            }
+        }
+
+        // 5. Bottom-Up DAG Transitive Stitching (`lowest-rank donor -> higher-rank target`)
+        std::sort(sel_edges.begin(), sel_edges.end(), [&](const CandEdge& a, const CandEdge& b) {
+            if (a.gid_p != b.gid_p) return blk_higher_rank(b.gid_p, a.gid_p); // lower rank first!
+            if (a.ov_s  != b.ov_s)  return a.ov_s < b.ov_s;
+            return a.gid_m < b.gid_m;
+        });
+
+        for (const auto& ed : sel_edges) {
+            size_t sp_slot = slot_of_gid(ed.gid_p);
+            size_t sm_slot = slot_of_gid(ed.gid_m);
+            if (sp_slot >= K_act || sm_slot >= K_act) continue;
+            auto& p_vec = active_sub_blks[sp_slot];
+            auto& m_vec = active_sub_blks[sm_slot];
+            if (p_vec.empty() || m_vec.empty()) continue;
+
+            const int host_sp = static_cast<int>(ed.sp_h);
+            std::vector<std::pair<uint32_t, uint32_t>> absorbed_ivs;
+
+            for (size_t pi = 0; pi < p_vec.size(); ++pi) {
+                const auto& dp_blk = p_vec[pi];
+                int hp_i = find_sp_row_v31(dp_blk, host_sp);
+                if (hp_i < 0) continue;
+                const auto& hp_r = dp_blk.rows[static_cast<size_t>(hp_i)];
+                uint32_t ps = std::max(ed.ov_s, hp_r.fwd_start);
+                uint32_t pe = std::min(ed.ov_e, hp_r.fwd_end);
+                if (pe <= ps + 17u) continue;
+
+                std::vector<MafBlockRecord> next_m_vec;
+                next_m_vec.reserve(m_vec.size() + 2u);
+                for (size_t mi = 0; mi < m_vec.size(); ++mi) {
+                    auto& tm_blk = m_vec[mi];
+                    int hm_i = find_sp_row_v31(tm_blk, host_sp);
+                    if (hm_i < 0 || tm_blk.rows[static_cast<size_t>(hm_i)].ctg != hp_r.ctg) {
+                        next_m_vec.push_back(std::move(tm_blk));
+                        continue;
+                    }
+                    const auto& hm_r = tm_blk.rows[static_cast<size_t>(hm_i)];
+                    uint32_t s0 = std::max(ps, hm_r.fwd_start);
+                    uint32_t s1 = std::min(pe, hm_r.fwd_end);
+                    if (s1 <= s0 + 17u) {
+                        next_m_vec.push_back(std::move(tm_blk));
+                        continue;
+                    }
+
+                    size_t dc0 = 0, dc1 = 0;
+                    MafBlockRecord donor_slice;
+                    if (!map_row_fwd_to_cols_v31(dp_blk, static_cast<size_t>(hp_i), s0, s1, dc0, dc1) ||
+                        !slice_block_cols_v31(dp_blk, dc0, dc1 + 1u, donor_slice)) {
+                        next_m_vec.push_back(std::move(tm_blk));
+                        continue;
+                    }
+
+                    bool has_l = false, has_r = false;
+                    MafBlockRecord tm_l, tm_mid, tm_r;
+                    if (!split_target_around_span_v31(tm_blk, host_sp, s0, s1, has_l, tm_l, tm_mid, has_r, tm_r)) {
+                        next_m_vec.push_back(std::move(tm_blk));
+                        continue;
+                    }
+
+                    uint32_t n_add = 0u;
+                    bool full_abs = false;
+                    if (merge_missing_rows_via_pivot_v31(tm_mid, host_sp, std::move(donor_slice), n_add, full_abs) && n_add > 0u) {
+                        stats.stitched_rows += n_add;
+                        if (has_l) next_m_vec.push_back(std::move(tm_l));
+                        next_m_vec.push_back(std::move(tm_mid));
+                        if (has_r) next_m_vec.push_back(std::move(tm_r));
+                        if (full_abs) absorbed_ivs.push_back({s0, s1});
+                    } else {
+                        next_m_vec.push_back(std::move(tm_blk));
+                    }
+                }
+                coalesce_adjacent_subblocks_v31(next_m_vec);
+                m_vec = std::move(next_m_vec);
+            }
+
+            // Drop `pb` ONLY when 100% of `pb` (full `host_sp` span AND zero leading/trailing overhang columns)
+            // was verbatim absorbed into `m_vec` (`100%` lossless monotonic recall guarantee!)
+            if (!absorbed_ivs.empty()) {
+                std::sort(absorbed_ivs.begin(), absorbed_ivs.end());
+                size_t aw = 0;
+                for (size_t i = 1; i < absorbed_ivs.size(); ++i) {
+                    if (absorbed_ivs[i].first <= absorbed_ivs[aw].second) {
+                        absorbed_ivs[aw].second = std::max(absorbed_ivs[aw].second, absorbed_ivs[i].second);
+                    } else {
+                        absorbed_ivs[++aw] = absorbed_ivs[i];
+                    }
+                }
+                absorbed_ivs.resize(aw + 1u);
+
+                std::vector<MafBlockRecord> rem_p;
+                for (auto& pb : p_vec) {
+                    int hp_i = find_sp_row_v31(pb, host_sp);
+                    if (hp_i < 0) { rem_p.push_back(std::move(pb)); continue; }
+                    const auto& hpr = pb.rows[static_cast<size_t>(hp_i)];
+                    bool full_span_covered = false;
+                    for (const auto& [as, ae] : absorbed_ivs) {
+                        if (as <= hpr.fwd_start && ae >= hpr.fwd_end) {
+                            full_span_covered = true;
+                            break;
+                        }
+                    }
+                    bool no_edge_overhang = (!hpr.gapped_seq.empty() &&
+                                             hpr.gapped_seq.front() != '-' &&
+                                             hpr.gapped_seq.back() != '-');
+                    if (full_span_covered && no_edge_overhang) {
+                        ++stats.absorbed_blocks;
+                    } else {
+                        rem_p.push_back(std::move(pb));
+                    }
+                }
+                p_vec = std::move(rem_p);
+            }
+        }
+    }
+    std::vector<CandEdge>().swap(sel_edges);
+    std::vector<uint16_t>().swap(blk_n_rows);
+    std::vector<uint32_t>().swap(blk_q_sum);
+
+    // 6. Parallel batch stream -> `final_nwa_path` (with parallel ZSTD compression & exact summary stats!)
+    NwaArchiveStreamingWriter final_writer(final_nwa_path, pre.raw_header_ptr(), pre.raw_header_size(), sp_n_ctgs, true);
+    constexpr size_t STREAM_BATCH = 64u;
+    std::vector<std::vector<MafBlockRecord>> dec_batch(STREAM_BATCH);
+
+    auto record_and_emit = [&](MafBlockRecord&& rec) {
+        if (rec.rows.size() < 2u || rec.n_cols == 0u) return;
+        ++stats.final_blocks;
+        stats.final_aln_cols += rec.n_cols;
+        stats.final_cons_cols += rec.conserved_cols;
+        size_t kw = rec.rows.size();
+        if (rec.n_cols >= 50u && kw * 10u >= N * 7u && rec.conserved_cols * 100u >= rec.n_cols * 82u) {
+            ++stats.final_uce_cnt;
+            stats.final_uce_bp += (rec.rows[0].fwd_end - rec.rows[0].fwd_start);
+        }
+        final_writer.append_block_one(std::move(rec));
+    };
+
+    for (size_t cb = 0; cb < C; cb += STREAM_BATCH) {
+        size_t cnt = std::min(STREAM_BATCH, C - cb);
+        #pragma omp parallel
+        {
+            std::vector<uint8_t> raw_buf;
+            #pragma omp for schedule(dynamic, 1)
+            for (size_t i = 0; i < cnt; ++i) {
+                pre.decode_chunk(static_cast<uint32_t>(cb + i), raw_buf, dec_batch[i]);
+            }
+        }
+        for (size_t i = 0; i < cnt; ++i) {
+            uint32_t cid = static_cast<uint32_t>(cb + i);
+            auto& blks = dec_batch[i];
+            for (size_t bi = 0; bi < blks.size(); ++bi) {
+                uint32_t gid = (cid << 11) | static_cast<uint32_t>(bi);
+                size_t sl = slot_of_gid(gid);
+                if (sl >= K_act) {
+                    record_and_emit(std::move(blks[bi]));
+                } else {
+                    for (auto& sb : active_sub_blks[sl]) {
+                        record_and_emit(std::move(sb));
+                    }
+                    std::vector<MafBlockRecord>().swap(active_sub_blks[sl]);
+                }
+            }
+            blks.clear();
+        }
+    }
+    stats.nwa_bytes = final_writer.finalize();
+    return stats;
 }
 
 } // namespace avian
