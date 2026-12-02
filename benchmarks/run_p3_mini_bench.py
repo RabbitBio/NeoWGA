@@ -22,7 +22,7 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path("/home/user_home/yzk/workspace/research-idea-a6000")
+ROOT = Path(__file__).resolve().parent.parent
 BIN_WGA = ROOT / "bin" / "neo_wga"
 BIN_BIO = ROOT / "bin" / "eval_real_biology_maf"
 
@@ -52,10 +52,13 @@ GAL_MINI_CTGS = {
 
 
 def get_idle_gpus():
-    out = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=index,memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
-        text=True,
-    )
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=index,memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
+            text=True, stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return []
     idle = []
     for ln in out.strip().splitlines():
         idx, mem, util = [x.strip() for x in ln.split(",")]
@@ -349,13 +352,14 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     MINI_CACHE.mkdir(parents=True, exist_ok=True)
     if rebuild_cache:
-        for p in MINI_CACHE.glob("*.avian2b"):
+        for p in list(MINI_CACHE.glob("*.avian2b")) + list(MINI_CACHE.glob("*.avian3b")):
             p.unlink()
 
     idle_gpus = get_idle_gpus()
     out_prefix = OUT_DIR / tag
     maf_out = Path(str(out_prefix) + ".maf")
     avmsa_out = Path(str(out_prefix) + ".avmsa")
+    nwa_out = Path(str(out_prefix) + ".nwa")
     stats_out = Path(str(out_prefix) + ".stats.json")
     bio_json = OUT_DIR / f"{tag}_bio.json"
 
@@ -401,7 +405,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
         assert val_json.get("coordinate_or_base_mismatches", 0) == 0, f"MAF coordinate validation failed: {val_json}"
         bio = json.load(open(bio_json))
 
-    for p in (maf_out, avmsa_out):
+    for p in (maf_out, avmsa_out, nwa_out):
         if p.exists():
             p.unlink()
 
@@ -410,9 +414,10 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
     neo_sp = {x["target_species"]: x for x in bio["AvianWGA"]["per_species"]}
     cac_sp = {x["target_species"]: x for x in bio["Progressive_Cactus_v4_0_0_17h"]["per_species"]}
     tm = st["timings_sec"]
+    s1_t = tm.get("stage1_pan_pillar_sec", tm.get("stage1_synteny_graph_sec", 0.0))
+    s23_t = tm.get("stage2_3_locus_mst_poa_sec", tm.get("stage2b_block_align_sec", 0.0) + tm.get("stage3_block_msa_nw_sec", 0.0))
     print(
-        f"[{tag} Summary] Core={tm['core_wga_msa_sec']:.2f}s "
-        f"(S1={tm['stage1_synteny_graph_sec']:.2f}s, S2={tm['stage2b_block_align_sec']:.2f}s [GPU={tm['gpu_kernel_sec']:.2f}s], S3={tm['stage3_block_msa_nw_sec']:.2f}s) | "
+        f"[{tag} Summary] Core={tm['core_wga_msa_sec']:.2f}s (S1={s1_t:.2f}s, S2+3={s23_t:.2f}s, RSS={st.get('peak_rss_mb', 0.0):.1f}MB) | "
         f"Genes={neo_agg['recovered_1to1_species_gene_pairs']}/{neo_agg['total_1to1_species_gene_pairs']} "
         f"({neo_agg['strict_1to1_gene_recall_pct']:.2f}% vs Cac {cac_agg['strict_1to1_gene_recall_pct']:.2f}%), "
         f"CDS={neo_agg['strict_1to1_cds_recall_pct']:.2f}% (Cac {cac_agg['strict_1to1_cds_recall_pct']:.2f}%), "

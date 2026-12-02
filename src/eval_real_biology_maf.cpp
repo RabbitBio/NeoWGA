@@ -92,8 +92,8 @@ static inline uint8_t codon_phase_of(const ExonAnnot& ex, uint32_t fwd_pos) {
 }
 
 static inline bool is_high_gc_microchrom(const std::string& ctg) {
-    // Classic avian high-GC microchromosomes in galGal6: chr16, chr22, chr25..chr33
-    if (ctg == "chr16" || ctg == "chr22") return true;
+    // Classic avian high-GC microchromosomes: chr16, chr22, chr25..chr38, chrLGE22
+    if (ctg == "chr16" || ctg == "chr22" || ctg == "chrLGE22") return true;
     if (ctg.size() >= 5 && ctg.compare(0, 3, "chr") == 0) {
         int n = std::atoi(ctg.c_str() + 3);
         if (n >= 25 && n <= 38) return true;
@@ -206,8 +206,14 @@ struct PerTargetBioStats {
 
 int main(int argc, char** argv) {
     if (argc < 5) {
-        std::fprintf(stderr, "Usage: %s <p3_biological_truth.bin> <cactus.maf[.gz]> <avian_wga.maf[.gz]> <out.json>\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s <p3_biological_truth.bin> <cactus.maf[.gz]> <avian_wga.maf[.gz]> <out.json> [--ref <species>]\n", argv[0]);
         return 1;
+    }
+    std::string req_ref = "galGal6";
+    for (int i = 5; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) == "--ref") {
+            req_ref = argv[++i];
+        }
     }
 
     FILE* fb = std::fopen(argv[1], "rb");
@@ -328,18 +334,33 @@ int main(int argc, char** argv) {
     std::fclose(fb);
     for (auto& v : gal_te_by_ctg) merge_ivs(v);
 
-    // Organize galGal6 CNEs per contig for O(log N) lookup
-    std::vector<std::vector<IndexedCne>> gal_cnes_by_ctg(species[0].id_to_ctg.size() + 4096);
-    for (const auto& c : all_cnes) {
-        if (c.ctg_id >= gal_cnes_by_ctg.size()) gal_cnes_by_ctg.resize(c.ctg_id + 1);
-        gal_cnes_by_ctg[c.ctg_id].push_back(c);
+    auto ref_it = sp_map.find(req_ref);
+    if (ref_it == sp_map.end()) {
+        std::fprintf(stderr, "Unknown --ref species '%s'\n", req_ref.c_str());
+        return 1;
     }
-    for (auto& v : gal_cnes_by_ctg) {
-        std::sort(v.begin(), v.end(), [](const IndexedCne& a, const IndexedCne& b) { return a.start < b.start; });
+    const int ref_sp = ref_it->second;
+    if (ref_sp != 0) {
+        all_cnes.clear();
+        total_cne_bp = 0;
+        total_ucne_bp = 0;
+        gal_te_by_ctg.clear();
     }
 
-    // Build flat base-offset index for all galGal6 single-copy CDS exons AND build aligner-independent
-    // NCBI-RefSeq-Gene-Bracketed True Syntenic Windows for every target species `t in 1..9`!
+    // Organize galGal6 CNEs per contig for O(log N) lookup
+    std::vector<std::vector<IndexedCne>> gal_cnes_by_ctg(species[ref_sp].id_to_ctg.size() + 4096);
+    if (ref_sp == 0) {
+        for (const auto& c : all_cnes) {
+            if (c.ctg_id >= gal_cnes_by_ctg.size()) gal_cnes_by_ctg.resize(c.ctg_id + 1);
+            gal_cnes_by_ctg[c.ctg_id].push_back(c);
+        }
+        for (auto& v : gal_cnes_by_ctg) {
+            std::sort(v.begin(), v.end(), [](const IndexedCne& a, const IndexedCne& b) { return a.start < b.start; });
+        }
+    }
+
+    // Build flat base-offset index for all reference-species single-copy CDS exons AND build aligner-independent
+    // NCBI-RefSeq-Gene-Bracketed True Syntenic Windows for every non-reference target species!
     struct GalExonFlat {
         uint32_t start;
         uint32_t end;
@@ -349,11 +370,11 @@ int main(int argc, char** argv) {
         uint8_t is_micro;
         uint32_t flat_off;
     };
-    std::vector<std::vector<GalExonFlat>> gal_sc_exons_by_ctg(species[0].id_to_ctg.size() + 4096);
+    std::vector<std::vector<GalExonFlat>> gal_sc_exons_by_ctg(species[ref_sp].id_to_ctg.size() + 4096);
     uint32_t total_gal_sc_cds_bp = 0;
-    for (uint32_t cid = 0; cid < species[0].ctg_exons.size(); ++cid) {
-        bool micro = is_high_gc_microchrom(species[0].id_to_ctg[cid]);
-        for (const auto& ex : species[0].ctg_exons[cid]) {
+    for (uint32_t cid = 0; cid < species[ref_sp].ctg_exons.size(); ++cid) {
+        bool micro = is_high_gc_microchrom(species[ref_sp].id_to_ctg[cid]);
+        for (const auto& ex : species[ref_sp].ctg_exons[cid]) {
             if (!ex.is_single_copy) continue;
             gal_sc_exons_by_ctg[cid].push_back(GalExonFlat{
                 ex.start, ex.end, ex.gene_id, ex.is_minus, ex.frame5,
@@ -363,20 +384,19 @@ int main(int argc, char** argv) {
         }
     }
 
-    // For each target species `t` and each `galGal6` contig `c_g`, build sorted gene-anchor brackets:
-    // Each anchor on `c_g` is `(g_mid, target_ctg_id, t_lo, t_hi)` for strict 1-to-1 shared orthologs!
     struct GeneAnchor {
         uint32_t g_lo, g_hi;
         uint32_t t_ctg;
         uint32_t t_lo, t_hi;
     };
     std::vector<std::vector<std::vector<GeneAnchor>>> syn_anchors(
-        n_sp, std::vector<std::vector<GeneAnchor>>(species[0].id_to_ctg.size() + 4096)
+        n_sp, std::vector<std::vector<GeneAnchor>>(species[ref_sp].id_to_ctg.size() + 4096)
     );
     std::vector<std::unordered_set<uint32_t>> shared_1to1_genes(n_sp);
 
-    for (uint32_t t = 1; t < n_sp; ++t) {
-        for (const auto& [gid, gl_g] : species[0].sc_genes) {
+    for (uint32_t t = 0; t < n_sp; ++t) {
+        if (static_cast<int>(t) == ref_sp) continue;
+        for (const auto& [gid, gl_g] : species[ref_sp].sc_genes) {
             auto it = species[t].sc_genes.find(gid);
             if (it != species[t].sc_genes.end() && it->second.is_sc) {
                 shared_1to1_genes[t].insert(gid);
@@ -398,7 +418,6 @@ int main(int argc, char** argv) {
             vec.begin(), vec.end(), g_pos,
             [](const GeneAnchor& a, uint32_t p) { return a.g_hi < p; }
         );
-        // Check up to 3 nearest flanking 1-to-1 orthologous genes left and right (handles fragmented scaffolds!)
         int idx = static_cast<int>(it - vec.begin());
         for (int k = std::max(0, idx - 3); k <= std::min(static_cast<int>(vec.size()) - 1, idx + 3); ++k) {
             const auto& anc = vec[k];
@@ -413,10 +432,10 @@ int main(int argc, char** argv) {
         return false;
     };
 
-    // Track 64-bp galGal6 bin presence per target species in Cactus so Pass 2 can audit AvianWGA-exclusive loci!
+    // Track 64-bp reference bin presence per target species in Cactus so Pass 2 can audit AvianWGA-exclusive loci!
     constexpr uint32_t BIN_BP = 64u;
-    constexpr uint32_t MAX_REF_BINS = 18000000u;
-    std::vector<uint32_t> gal_ctg_bin_base(species[0].id_to_ctg.size() + 4096, 0xFFFFFFFFu);
+    constexpr uint32_t MAX_REF_BINS = 24000000u;
+    std::vector<uint32_t> gal_ctg_bin_base(species[ref_sp].id_to_ctg.size() + 4096, 0xFFFFFFFFu);
     uint32_t next_gal_bin = 0;
     auto get_gal_bin_base = [&](uint32_t cid, uint32_t src_sz) -> uint32_t {
         if (cid >= gal_ctg_bin_base.size()) gal_ctg_bin_base.resize(cid + 1024, 0xFFFFFFFFu);
@@ -427,7 +446,9 @@ int main(int argc, char** argv) {
         return gal_ctg_bin_base[cid];
     };
     std::vector<std::vector<uint8_t>> cac_bin_present(n_sp);
-    for (uint32_t t = 1; t < n_sp; ++t) cac_bin_present[t].assign(MAX_REF_BINS, 0);
+    for (uint32_t t = 0; t < n_sp; ++t) {
+        if (static_cast<int>(t) != ref_sp) cac_bin_present[t].assign(MAX_REF_BINS, 0);
+    }
 
     struct ExclusiveAudit {
         uint64_t total_exclusive_pairs = 0;
@@ -444,7 +465,8 @@ int main(int argc, char** argv) {
     auto evaluate_maf_file = [&](const std::string& maf_path, bool is_cactus, std::vector<PerTargetBioStats>& stats,
                                  const std::vector<PerTargetBioStats>* cac_ref_stats) {
         stats.assign(n_sp, PerTargetBioStats{});
-        for (uint32_t t = 1; t < n_sp; ++t) {
+        for (uint32_t t = 0; t < n_sp; ++t) {
+            if (static_cast<int>(t) == ref_sp) continue;
             stats[t].cds_true_hit.assign(total_gal_sc_cds_bp, 0);
             stats[t].cne_any_hit.assign(total_cne_bp, 0);
             stats[t].cne_syntenic_hit.assign(total_cne_bp, 0);
@@ -480,7 +502,7 @@ int main(int argc, char** argv) {
             if (blk.size() < 2) { blk.clear(); return; }
             int ref_i = -1;
             for (size_t i = 0; i < blk.size(); ++i) {
-                if (blk[i].sp == 0) { ref_i = static_cast<int>(i); break; }
+                if (blk[i].sp == ref_sp) { ref_i = static_cast<int>(i); break; }
             }
             if (ref_i < 0) { blk.clear(); return; }
 
@@ -492,7 +514,6 @@ int main(int argc, char** argv) {
             const auto* g_cne_vec = (rr.ctg < gal_cnes_by_ctg.size()) ? &gal_cnes_by_ctg[rr.ctg] : nullptr;
             const auto* g_te_vec  = (rr.ctg < gal_te_by_ctg.size()) ? &gal_te_by_ctg[rr.ctg] : nullptr;
 
-            // Precompute galGal6 per-column coordinate & biological feature annotations once per block!
             struct GalColInfo {
                 uint32_t pos = 0xFFFFFFFFu;
                 uint32_t gbin = 0xFFFFFFFFu;
@@ -544,7 +565,7 @@ int main(int argc, char** argv) {
             uint32_t seen_sp = 0;
             for (size_t ri = 0; ri < blk.size(); ++ri) {
                 const auto& tr = blk[ri];
-                if (tr.sp == 0 || tr.text.size() != ncols) continue;
+                if (tr.sp == ref_sp || tr.text.size() != ncols) continue;
                 bool first_sp_row = ((seen_sp & (1u << tr.sp)) == 0);
                 seen_sp |= (1u << tr.sp);
 
@@ -665,7 +686,8 @@ int main(int argc, char** argv) {
         flush_blk();
 
         // Count recovered 1-to-1 genes (>=50% CDS bases aligned to true ortholog) and extra bases vs Cactus!
-        for (uint32_t t = 1; t < n_sp; ++t) {
+        for (uint32_t t = 0; t < n_sp; ++t) {
+            if (static_cast<int>(t) == ref_sp) continue;
             std::unordered_map<uint32_t, uint32_t> gene_hit_bp;
             for (uint32_t cid = 0; cid < gal_sc_exons_by_ctg.size(); ++cid) {
                 for (const auto& ge : gal_sc_exons_by_ctg[cid]) {
@@ -685,7 +707,7 @@ int main(int argc, char** argv) {
                 }
             }
             for (const auto& [gid, hbp] : gene_hit_bp) {
-                uint32_t tot = species[0].sc_genes[gid].cds_bp;
+                uint32_t tot = species[ref_sp].sc_genes[gid].cds_bp;
                 if (tot > 0 && hbp * 2 >= tot) ++stats[t].recovered_1to1_genes;
             }
             if (cac_ref_stats) {
@@ -700,13 +722,13 @@ int main(int argc, char** argv) {
 
     double t0 = omp_get_wtime();
     std::vector<PerTargetBioStats> cac_stats, avi_stats;
-    std::fprintf(stderr, "[BioEval] Scanning Progressive Cactus MAF: %s ...\n", argv[2]);
+    std::fprintf(stderr, "[BioEval ref=%s] Scanning Progressive Cactus MAF: %s ...\n", species[ref_sp].name.c_str(), argv[2]);
     evaluate_maf_file(argv[2], true, cac_stats, nullptr);
     double t1 = omp_get_wtime();
-    std::fprintf(stderr, "[BioEval] Cactus scan done in %.2f s. Scanning AvianWGA MAF: %s ...\n", t1 - t0, argv[3]);
+    std::fprintf(stderr, "[BioEval ref=%s] Cactus scan done in %.2f s. Scanning NeoWGA MAF: %s ...\n", species[ref_sp].name.c_str(), t1 - t0, argv[3]);
     evaluate_maf_file(argv[3], false, avi_stats, &cac_stats);
     double t2 = omp_get_wtime();
-    std::fprintf(stderr, "[BioEval] AvianWGA scan done in %.2f s.\n", t2 - t1);
+    std::fprintf(stderr, "[BioEval ref=%s] NeoWGA scan done in %.2f s.\n", species[ref_sp].name.c_str(), t2 - t1);
 
     auto pct = [](uint64_t num, uint64_t den) -> double {
         return den ? (100.0 * static_cast<double>(num) / static_cast<double>(den)) : 0.0;
@@ -720,7 +742,9 @@ int main(int argc, char** argv) {
         uint64_t sum_cne_tot = 0, sum_cne_syn = 0, sum_ucne_tot = 0, sum_ucne_syn = 0;
 
         os << "    \"per_species\": [\n";
-        for (uint32_t t = 1; t < n_sp; ++t) {
+        bool first_sp_out = true;
+        for (uint32_t t = 0; t < n_sp; ++t) {
+            if (static_cast<int>(t) == ref_sp) continue;
             const auto& st = st_vec[t];
             uint64_t cds_hit = 0, mic_hit = 0;
             for (uint32_t cid = 0; cid < gal_sc_exons_by_ctg.size(); ++cid) {
@@ -757,6 +781,8 @@ int main(int argc, char** argv) {
             sum_ucne_tot += st.gal_ucne700_total_bp;
             sum_ucne_syn += ucne_syn;
 
+            if (!first_sp_out) os << ",\n";
+            first_sp_out = false;
             os << "      {\n"
                << "        \"target_species\": \"" << species[t].name << "\",\n"
                << "        \"strict_1to1_genes_total\": " << st.total_1to1_genes << ",\n"
@@ -769,9 +795,9 @@ int main(int argc, char** argv) {
                << "        \"in_frame_codon_phase_accuracy_pct\": " << pct(st.cds_in_frame_exact_pairs, st.cds_true_orth_pairs) << ",\n"
                << "        \"vertebrate_77way_cne_syntenic_recall_pct\": " << pct(cne_syn, st.gal_cne500_total_bp) << ",\n"
                << "        \"ultraconserved_ucne700_syntenic_recall_pct\": " << pct(ucne_syn, st.gal_ucne700_total_bp) << "\n"
-               << "      }" << (t + 1 < n_sp ? "," : "") << "\n";
+               << "      }";
         }
-        os << "    ],\n"
+        os << "\n    ],\n"
            << "    \"overall_9species_aggregate\": {\n"
            << "      \"total_1to1_species_gene_pairs\": " << sum_genes_tot << ",\n"
            << "      \"recovered_1to1_species_gene_pairs\": " << sum_genes_rec << ",\n"
@@ -792,6 +818,7 @@ int main(int argc, char** argv) {
     ofs.setf(std::ios::fixed);
     ofs.precision(4);
     ofs << "{\n";
+    ofs << "  \"reference_species\": \"" << species[ref_sp].name << "\",\n";
     ofs << "  \"Progressive_Cactus_v4_0_0_17h\": {\n";
     format_aligner_summary(cac_stats, ofs);
     ofs << "  },\n";

@@ -127,9 +127,10 @@ def self_test_local():
             res = validate_maf_against_genomes(out_p + ".maf", raw_db)
             print(f"[{ds_name}] Validation:", res)
             assert res["checked_blocks"] > 0 and res["coordinate_or_base_mismatches"] == 0
-            q_out = subprocess.check_output([exe, "query", out_p + ".avmsa", res["sample_locus"]], text=True)
+            arch_path = out_p + ".nwa" if os.path.exists(out_p + ".nwa") else out_p + ".avmsa"
+            q_out = subprocess.check_output([exe, "query", arch_path, res["sample_locus"]], text=True)
             assert "a score=" in q_out
-            print(f"[{ds_name}] Query OK on {res['sample_locus']} -> {q_out.count('a score=')} block(s)")
+            print(f"[{ds_name}] Query OK on {arch_path} ({res['sample_locus']}) -> {q_out.count('a score=')} block(s)")
 
 
 if __name__ == "__main__":
