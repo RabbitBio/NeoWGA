@@ -28,14 +28,14 @@ inline GenomeSketch build_genome_sketch(const Genome& g) {
     GenomeSketch sk;
     const uint32_t sub_mask = (g.total_bp >= 50000000ull) ? 2047u : 15u;
     for (const auto& ctg : g.contigs) {
-        size_t n = ctg.seq2b.size();
+        size_t n = ctg.seq_len();
         if (n < 32) continue;
         uint32_t fwd = 0, rev = 0, ry_f = 0, ry_r = 0;
         const uint32_t mask15 = (1u << 30) - 1u;
         const uint32_t mask20 = (1u << 20) - 1u;
         int run = 0;
         for (size_t i = 0; i < n; ++i) {
-            uint8_t b = ctg.seq2b[i];
+            uint8_t b = ctg.base_fwd(i);
             if (b >= 4 || ctg.softmask[i]) {
                 run = 0; fwd = rev = ry_f = ry_r = 0;
                 continue;
@@ -1321,15 +1321,27 @@ inline void align_window_close(
     const auto& ca = ga.contigs[ctg_a];
     const auto& cb = gb.contigs[ctg_b];
     uint32_t len_a = ea - sa, len_b = eb - sb;
-    uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
+    uint32_t tot_b = static_cast<uint32_t>(cb.seq_len());
 
-    const uint8_t* ptr_a = ca.seq2b.data() + sa;
-    uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
-    const uint8_t* ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
+    thread_local std::vector<uint8_t> tls_close_sa, tls_close_sb;
     thread_local std::vector<uint8_t> tls_close_ma, tls_close_mb;
-    ca.softmask.unpack_to(sa, len_a, tls_close_ma);
-    if (strand == '+') cb.softmask.unpack_to(sb, len_b, tls_close_mb);
-    else               cb.rc_mask.unpack_to(rc_off, len_b, tls_close_mb);
+    const uint8_t* ptr_a = nullptr;
+    const uint8_t* ptr_b = nullptr;
+    if (!ca.seq2b.empty()) {
+        ptr_a = ca.seq2b.data() + sa;
+    } else {
+        ca.unpack_oriented_seq('+', sa, ea, tls_close_sa);
+        ptr_a = tls_close_sa.data();
+    }
+    uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
+    if (!cb.seq2b.empty() && (strand == '+' || !cb.rc_seq2b.empty())) {
+        ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
+    } else {
+        cb.unpack_oriented_seq(strand, sb, eb, tls_close_sb);
+        ptr_b = tls_close_sb.data();
+    }
+    ca.unpack_oriented_mask('+', sa, ea, tls_close_ma);
+    cb.unpack_oriented_mask(strand, sb, eb, tls_close_mb);
     const uint8_t* msk_a = tls_close_ma.data();
     const uint8_t* msk_b = tls_close_mb.data();
     bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
@@ -1493,15 +1505,27 @@ inline void align_window_distant(
     const auto& ca = ga.contigs[ctg_a];
     const auto& cb = gb.contigs[ctg_b];
     uint32_t len_a = ea - sa, len_b = eb - sb;
-    uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
+    uint32_t tot_b = static_cast<uint32_t>(cb.seq_len());
 
-    const uint8_t* ptr_a = ca.seq2b.data() + sa;
-    uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
-    const uint8_t* ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
+    thread_local std::vector<uint8_t> tls_close_sa, tls_close_sb;
     thread_local std::vector<uint8_t> tls_close_ma, tls_close_mb;
-    ca.softmask.unpack_to(sa, len_a, tls_close_ma);
-    if (strand == '+') cb.softmask.unpack_to(sb, len_b, tls_close_mb);
-    else               cb.rc_mask.unpack_to(rc_off, len_b, tls_close_mb);
+    const uint8_t* ptr_a = nullptr;
+    const uint8_t* ptr_b = nullptr;
+    if (!ca.seq2b.empty()) {
+        ptr_a = ca.seq2b.data() + sa;
+    } else {
+        ca.unpack_oriented_seq('+', sa, ea, tls_close_sa);
+        ptr_a = tls_close_sa.data();
+    }
+    uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
+    if (!cb.seq2b.empty() && (strand == '+' || !cb.rc_seq2b.empty())) {
+        ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
+    } else {
+        cb.unpack_oriented_seq(strand, sb, eb, tls_close_sb);
+        ptr_b = tls_close_sb.data();
+    }
+    ca.unpack_oriented_mask('+', sa, ea, tls_close_ma);
+    cb.unpack_oriented_mask(strand, sb, eb, tls_close_mb);
     const uint8_t* msk_a = tls_close_ma.data();
     const uint8_t* msk_b = tls_close_mb.data();
     bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
@@ -1714,12 +1738,42 @@ inline void rescue_syntenic_intron_slot(
 
     const auto& ca = ga.contigs[ctg_a];
     const auto& cb = gb.contigs[ctg_b];
-    uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
-    if (ea > ca.seq2b.size() || eb > tot_b) return;
+    const uint32_t full_la = static_cast<uint32_t>(ca.seq_len());
+    const uint32_t tot_b = static_cast<uint32_t>(cb.seq_len());
+    if (ea > full_la || eb > tot_b) return;
 
-    const uint8_t* ptr_a = ca.seq2b.data() + sa;
-    uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
-    const uint8_t* ptr_b = (strand == '+') ? (cb.seq2b.data() + sb) : (cb.rc_seq2b.data() + rc_off);
+    // Unpack `[sa - pad .. ea + pad)` and oriented `[obs - pad .. obe + pad)` so splice flanking checks also work on `packed_seq`!
+    const uint32_t pad_la = std::min(sa, 16u);
+    const uint32_t pad_ra = std::min(full_la - ea, 16u);
+    const uint32_t rc_off = (strand == '+') ? sb : (tot_b - eb);
+    const uint32_t pad_lb = std::min(rc_off, 16u);
+    const uint32_t pad_rb = std::min(tot_b - (rc_off + len_b), 16u);
+
+    thread_local std::vector<uint8_t> tls_slot_sa, tls_slot_sb;
+    const uint8_t* pad_pa = nullptr;
+    const uint8_t* pad_pb = nullptr;
+    uint32_t base_sa = 0, base_ob = 0, sub_la = full_la, sub_lb = tot_b;
+    if (!ca.seq2b.empty()) {
+        pad_pa = ca.seq2b.data();
+    } else {
+        base_sa = sa - pad_la;
+        sub_la = (ea + pad_ra) - base_sa;
+        ca.unpack_oriented_seq('+', base_sa, ea + pad_ra, tls_slot_sa);
+        pad_pa = tls_slot_sa.data();
+    }
+    if (!cb.seq2b.empty() && (strand == '+' || !cb.rc_seq2b.empty())) {
+        pad_pb = (strand == '+') ? cb.seq2b.data() : cb.rc_seq2b.data();
+    } else {
+        base_ob = rc_off - pad_lb;
+        sub_lb = (rc_off + len_b + pad_rb) - base_ob;
+        uint32_t fs_b = (strand == '+') ? base_ob : (tot_b - (base_ob + sub_lb));
+        uint32_t fe_b = fs_b + sub_lb;
+        cb.unpack_oriented_seq(strand, fs_b, fe_b, tls_slot_sb);
+        pad_pb = tls_slot_sb.data();
+    }
+
+    const uint8_t* ptr_a = pad_pa + (sa - base_sa);
+    const uint8_t* ptr_b = pad_pb + (rc_off - base_ob);
     bool high_gc = (ca.gc_frac > 0.53 || cb.gc_frac > 0.53);
 
     std::vector<RawHSP> hsps;
@@ -1876,10 +1930,6 @@ inline void rescue_syntenic_intron_slot(
         }
     }
 
-    const uint8_t* full_pa = ca.seq2b.data();
-    const uint32_t full_la = static_cast<uint32_t>(ca.seq2b.size());
-    const uint8_t* full_pb = (strand == '+') ? cb.seq2b.data() : cb.rc_seq2b.data();
-
     for (auto& seg : cand_segs) {
         uint32_t spn = std::max(1u, std::min(seg.end_a - seg.start_a, seg.end_b - seg.start_b));
         if (spn >= 21u) {
@@ -1891,12 +1941,14 @@ inline void rescue_syntenic_intron_slot(
             // Ultra-short `13..20 bp` internal cassette micro-exon: require conserved canonical splice site(s) or multi-exon chain!
             uint32_t obs = (strand == '+') ? seg.start_b : (tot_b - seg.end_b);
             uint32_t obe = (strand == '+') ? seg.end_b   : (tot_b - seg.start_b);
+            uint32_t l_sa = seg.start_a - base_sa, l_ea = seg.end_a - base_sa;
+            uint32_t l_obs = obs - base_ob, l_obe = obe - base_ob;
             int l_sp = 0, r_sp = 0;
-            for (uint32_t d = 0; d <= 3u && d <= seg.start_a && d <= obs; ++d) {
-                l_sp = std::max(l_sp, conserved_left_splice_bonus(full_pa, seg.start_a - d, full_pb, obs - d));
+            for (uint32_t d = 0; d <= 3u && d <= l_sa && d <= l_obs; ++d) {
+                l_sp = std::max(l_sp, conserved_left_splice_bonus(pad_pa, l_sa - d, pad_pb, l_obs - d));
             }
-            for (uint32_t d = 0; d <= 3u && seg.end_a + d <= full_la && obe + d <= tot_b; ++d) {
-                r_sp = std::max(r_sp, conserved_right_splice_bonus(full_pa, seg.end_a + d, full_la, full_pb, obe + d, tot_b));
+            for (uint32_t d = 0; d <= 3u && l_ea + d <= sub_la && l_obe + d <= sub_lb; ++d) {
+                r_sp = std::max(r_sp, conserved_right_splice_bonus(pad_pa, l_ea + d, sub_la, pad_pb, l_obe + d, sub_lb));
             }
             bool both_spliced = (l_sp > 0 && r_sp > 0 && seg.matches * 100u >= seg.aln_len * 76u && seg.score >= 880);
             bool one_spliced  = ((l_sp > 0 || r_sp > 0) && spn >= 17u && seg.matches * 100u >= seg.aln_len * 80u && seg.score >= 1060);
@@ -1953,12 +2005,9 @@ inline void refine_syntenic_splice_boundaries(
         const auto& gk = keyed[i0].first;
         const auto& ca = ga.contigs[gk.ctg_a];
         const auto& cb = genomes[gk.sp_b].contigs[gk.ctg_b];
-        const uint32_t len_a = static_cast<uint32_t>(ca.seq2b.size());
-        const uint32_t tot_b = static_cast<uint32_t>(cb.seq2b.size());
-        const uint8_t* pa = ca.seq2b.data();
-        const uint8_t* pb = (gk.strand == '+') ? cb.seq2b.data() : cb.rc_seq2b.data();
-        const bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
-        const int32_t m_sc = high_gc ? 84 : 91;
+        const uint32_t len_a = static_cast<uint32_t>(ca.seq_len());
+        const uint32_t tot_b = static_cast<uint32_t>(cb.seq_len());
+        if (len_a == 0 || tot_b == 0) { i0 = i1; continue; }
 
         auto get_obs = [&](const AlignSegment& s) -> uint32_t {
             return (s.strand == '+') ? s.start_b : (tot_b - s.end_b);
@@ -1967,6 +2016,44 @@ inline void refine_syntenic_splice_boundaries(
             return (s.strand == '+') ? s.end_b : (tot_b - s.start_b);
         };
 
+        uint32_t min_sa = len_a, max_ea = 0u, min_ob = tot_b, max_ob = 0u;
+        for (size_t gi = i0; gi < i1; ++gi) {
+            const AlignSegment& s = segs[keyed[gi].second];
+            if (s.end_a > len_a || s.end_b > tot_b) continue;
+            min_sa = std::min(min_sa, s.start_a);
+            max_ea = std::max(max_ea, s.end_a);
+            min_ob = std::min(min_ob, get_obs(s));
+            max_ob = std::max(max_ob, get_obe(s));
+        }
+        if (max_ea <= min_sa || max_ob <= min_ob) { i0 = i1; continue; }
+
+        thread_local std::vector<uint8_t> tls_ref_sa, tls_ref_sb;
+        uint32_t base_sa = 0u, sub_la = len_a;
+        uint32_t base_ob = 0u, sub_lb = tot_b;
+        const uint8_t* pa = nullptr;
+        const uint8_t* pb = nullptr;
+        if (!ca.seq2b.empty()) {
+            pa = ca.seq2b.data();
+        } else {
+            base_sa = (min_sa > 32u) ? (min_sa - 32u) : 0u;
+            uint32_t end_sa = std::min(len_a, max_ea + 32u);
+            sub_la = end_sa - base_sa;
+            ca.unpack_oriented_seq('+', base_sa, end_sa, tls_ref_sa);
+            pa = tls_ref_sa.data();
+        }
+        if (!cb.seq2b.empty() && (gk.strand == '+' || !cb.rc_seq2b.empty())) {
+            pb = (gk.strand == '+') ? cb.seq2b.data() : cb.rc_seq2b.data();
+        } else {
+            base_ob = (min_ob > 32u) ? (min_ob - 32u) : 0u;
+            uint32_t end_ob = std::min(tot_b, max_ob + 32u);
+            sub_lb = end_ob - base_ob;
+            uint32_t fs_b = (gk.strand == '+') ? base_ob : (tot_b - end_ob);
+            cb.unpack_oriented_seq(gk.strand, fs_b, fs_b + sub_lb, tls_ref_sb);
+            pb = tls_ref_sb.data();
+        }
+        const bool high_gc = (ca.gc_frac > 0.54 || cb.gc_frac > 0.54);
+        const int32_t m_sc = high_gc ? 84 : 91;
+
         for (size_t gi = i0; gi < i1; ++gi) {
             AlignSegment& s = segs[keyed[gi].second];
             if (s.end_a > len_a || s.end_b > tot_b) continue;
@@ -1974,8 +2061,8 @@ inline void refine_syntenic_splice_boundaries(
             uint32_t obe = get_obe(s);
 
             // 1. Left outward snap (`d in 1..16`)
-            uint32_t lim_la = s.start_a;
-            uint32_t lim_lb = obs;
+            uint32_t lim_la = s.start_a - base_sa;
+            uint32_t lim_lb = obs - base_ob;
             int cog_l = 0;
             if (gi > i0) {
                 const AlignSegment& prev = segs[keyed[gi - 1].second];
@@ -1983,12 +2070,14 @@ inline void refine_syntenic_splice_boundaries(
                 if (prev.end_a <= s.start_a && prev_obe <= obs) {
                     uint32_t ga_l = s.start_a - prev.end_a;
                     uint32_t gb_l = obs - prev_obe;
-                    lim_la = (ga_l >= 40u && gb_l >= 40u) ? std::min(16u, ga_l - 4u) : 0u;
-                    lim_lb = (ga_l >= 40u && gb_l >= 40u) ? std::min(16u, gb_l - 4u) : 0u;
-                    if (ga_l >= 45u && ga_l <= 80000u && gb_l >= 45u && gb_l <= 90000u) {
-                        int r_prev = conserved_right_splice_bonus(pa, prev.end_a, len_a, pb, prev_obe, tot_b, 0);
-                        if (r_prev > 0) {
-                            cog_l = (pa[prev.end_a] == 2u) ? 1 : -1;
+                    lim_la = (ga_l >= 40u && gb_l >= 40u) ? std::min({16u, ga_l - 4u, s.start_a - base_sa}) : 0u;
+                    lim_lb = (ga_l >= 40u && gb_l >= 40u) ? std::min({16u, gb_l - 4u, obs - base_ob}) : 0u;
+                    if (ga_l >= 45u && ga_l <= 80000u && gb_l >= 45u && gb_l <= 90000u &&
+                        prev.end_a >= base_sa && prev_obe >= base_ob) {
+                        uint32_t pea_l = prev.end_a - base_sa, pob_l = prev_obe - base_ob;
+                        int r_prev = conserved_right_splice_bonus(pa, pea_l, sub_la, pb, pob_l, sub_lb, 0);
+                        if (r_prev > 0 && pea_l < sub_la) {
+                            cog_l = (pa[pea_l] == 2u) ? 1 : -1;
                         }
                     }
                 } else {
@@ -2001,7 +2090,8 @@ inline void refine_syntenic_splice_boundaries(
 
             uint32_t max_dl = std::min(lim_la, lim_lb);
             if (max_dl >= 1u) {
-                int base_sp0 = conserved_left_splice_bonus(pa, s.start_a, pb, obs, cog_l);
+                uint32_t sa_l = s.start_a - base_sa, obs_l = obs - base_ob;
+                int base_sp0 = conserved_left_splice_bonus(pa, sa_l, pb, obs_l, cog_l);
                 int32_t req_tot = std::max<int32_t>(base_sp0 + 75, 80);
                 int32_t best_tot = req_tot - 1;
                 int32_t best_dna = 0;
@@ -2010,15 +2100,15 @@ inline void refine_syntenic_splice_boundaries(
                 uint32_t cum_m = 0;
 
                 for (uint32_t d = 1; d <= max_dl; ++d) {
-                    uint8_t ba = pa[s.start_a - d];
-                    uint8_t bb = pb[obs - d];
+                    uint8_t ba = pa[sa_l - d];
+                    uint8_t bb = pb[obs_l - d];
                     if (ba >= 4u || bb >= 4u) break;
                     if (ba == bb) { cum_dna += m_sc; ++cum_m; }
                     else if ((ba ^ bb) == 2u) { cum_dna -= 8; }
                     else { cum_dna -= 88; }
                     if (cum_dna < -180) break;
 
-                    int sp_b = conserved_left_splice_bonus(pa, s.start_a - d, pb, obs - d, cog_l);
+                    int sp_b = conserved_left_splice_bonus(pa, sa_l - d, pb, obs_l - d, cog_l);
                     int32_t cand_tot = -1000000;
                     if (sp_b > 0 && cum_dna >= -45 && (cum_m >= 1u || (d <= 2u && cum_dna >= -16))) {
                         cand_tot = cum_dna + sp_b;
@@ -2053,8 +2143,9 @@ inline void refine_syntenic_splice_boundaries(
             }
 
             // 2. Right outward snap (`d in 1..16`)
-            uint32_t lim_ra = len_a - s.end_a;
-            uint32_t lim_rb = tot_b - obe;
+            uint32_t ea_l = s.end_a - base_sa, obe_l = obe - base_ob;
+            uint32_t lim_ra = (sub_la > ea_l) ? (sub_la - ea_l) : 0u;
+            uint32_t lim_rb = (sub_lb > obe_l) ? (sub_lb - obe_l) : 0u;
             int cog_r = 0;
             if (gi + 1 < i1) {
                 const AlignSegment& nxt = segs[keyed[gi + 1].second];
@@ -2062,13 +2153,16 @@ inline void refine_syntenic_splice_boundaries(
                 if (s.end_a <= nxt.start_a && obe <= nxt_obs) {
                     uint32_t ga_r = nxt.start_a - s.end_a;
                     uint32_t gb_r = nxt_obs - obe;
-                    lim_ra = (ga_r >= 40u && gb_r >= 40u) ? std::min(16u, ga_r - 4u) : 0u;
-                    lim_rb = (ga_r >= 40u && gb_r >= 40u) ? std::min(16u, gb_r - 4u) : 0u;
-                    if (ga_r >= 45u && ga_r <= 80000u && gb_r >= 45u && gb_r <= 90000u) {
-                        for (uint32_t d2 = 0; d2 <= std::min<uint32_t>({12u, nxt.start_a, nxt_obs}); ++d2) {
-                            int l_nxt = conserved_left_splice_bonus(pa, nxt.start_a - d2, pb, nxt_obs - d2, 0);
+                    lim_ra = (ga_r >= 40u && gb_r >= 40u) ? std::min({16u, ga_r - 4u, lim_ra}) : 0u;
+                    lim_rb = (ga_r >= 40u && gb_r >= 40u) ? std::min({16u, gb_r - 4u, lim_rb}) : 0u;
+                    if (ga_r >= 45u && ga_r <= 80000u && gb_r >= 45u && gb_r <= 90000u &&
+                        nxt.start_a >= base_sa && nxt_obs >= base_ob) {
+                        uint32_t nsa_l = nxt.start_a - base_sa, nob_l = nxt_obs - base_ob;
+                        for (uint32_t d2 = 0; d2 <= std::min<uint32_t>({12u, nsa_l, nob_l}); ++d2) {
+                            if (nsa_l - d2 < 1u) break;
+                            int l_nxt = conserved_left_splice_bonus(pa, nsa_l - d2, pb, nob_l - d2, 0);
                             if (l_nxt > 0) {
-                                cog_r = (pa[nxt.start_a - d2 - 1u] == 2u) ? 1 : -1;
+                                cog_r = (pa[nsa_l - d2 - 1u] == 2u) ? 1 : -1;
                                 break;
                             }
                         }
@@ -2083,7 +2177,7 @@ inline void refine_syntenic_splice_boundaries(
 
             uint32_t max_dr = std::min(lim_ra, lim_rb);
             if (max_dr >= 1u) {
-                int base_sp0 = conserved_right_splice_bonus(pa, s.end_a, len_a, pb, obe, tot_b, cog_r);
+                int base_sp0 = conserved_right_splice_bonus(pa, ea_l, sub_la, pb, obe_l, sub_lb, cog_r);
                 int32_t req_tot = std::max<int32_t>(base_sp0 + 75, 80);
                 int32_t best_tot = req_tot - 1;
                 int32_t best_dna = 0;
@@ -2092,15 +2186,15 @@ inline void refine_syntenic_splice_boundaries(
                 uint32_t cum_m = 0;
 
                 for (uint32_t d = 1; d <= max_dr; ++d) {
-                    uint8_t ba = pa[s.end_a + d - 1u];
-                    uint8_t bb = pb[obe + d - 1u];
+                    uint8_t ba = pa[ea_l + d - 1u];
+                    uint8_t bb = pb[obe_l + d - 1u];
                     if (ba >= 4u || bb >= 4u) break;
                     if (ba == bb) { cum_dna += m_sc; ++cum_m; }
                     else if ((ba ^ bb) == 2u) { cum_dna -= 8; }
                     else { cum_dna -= 88; }
                     if (cum_dna < -180) break;
 
-                    int sp_b = conserved_right_splice_bonus(pa, s.end_a + d, len_a, pb, obe + d, tot_b, cog_r);
+                    int sp_b = conserved_right_splice_bonus(pa, ea_l + d, sub_la, pb, obe_l + d, sub_lb, cog_r);
                     int32_t cand_tot = -1000000;
                     if (sp_b > 0 && cum_dna >= -45 && (cum_m >= 1u || (d <= 2u && cum_dna >= -16))) {
                         cand_tot = cum_dna + sp_b;
