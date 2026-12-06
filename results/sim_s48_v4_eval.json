@@ -1,0 +1,10 @@
+{
+  "num_species_evaluated": 48,
+  "decoy_fdr_pct": 0.8444,
+  "ref_vs_all_genome_columns": {"true_pairs": 47734892, "pred_pairs": 38825491, "exact_tp": 28518353, "precision_pct": 73.4527, "recall_pct": 59.7432, "f1_pct": 65.8924, "within_3bp_prec_pct": 83.4207},
+  "ref_vs_all_conserved_columns": {"true_pairs": 3494424, "pred_pairs": 3357380, "exact_tp": 3245301, "precision_pct": 96.6617, "recall_pct": 92.8708, "f1_pct": 94.7284, "within_3bp_prec_pct": 98.3161},
+  "ref_vs_all_uce_columns": {"true_pairs": 383707, "pred_pairs": 381201, "exact_tp": 379716, "precision_pct": 99.6104, "recall_pct": 98.9599, "f1_pct": 99.2841, "within_3bp_prec_pct": 99.8253},
+  "ref_vs_all_exon_columns": {"true_pairs": 635646, "pred_pairs": 626276, "exact_tp": 621429, "precision_pct": 99.2261, "recall_pct": 97.7634, "f1_pct": 98.4893, "within_3bp_prec_pct": 99.5553},
+  "ref_vs_all_cnee_columns": {"true_pairs": 2475071, "pred_pairs": 2349903, "exact_tp": 2244156, "precision_pct": 95.4999, "recall_pct": 90.6704, "f1_pct": 93.0225, "within_3bp_prec_pct": 97.7411},
+  "ref_vs_all_inversion_columns": {"true_pairs": 70946, "pred_pairs": 61307, "exact_tp": 57186, "precision_pct": 93.2781, "recall_pct": 80.6050, "f1_pct": 86.4797, "within_3bp_prec_pct": 94.9158}
+}

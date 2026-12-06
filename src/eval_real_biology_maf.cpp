@@ -46,6 +46,7 @@ struct SpeciesAnnot {
     std::vector<std::vector<ExonAnnot>> ctg_exons;
     // gene_id -> canonical single-copy locus `(ctg_id, locus_lo, locus_hi, is_minus, cds_bp)`
     struct GeneLocus {
+        uint32_t gene_id = 0;
         uint32_t ctg_id = 0xFFFFFFFFu;
         uint32_t lo = 0;
         uint32_t hi = 0;
@@ -54,6 +55,9 @@ struct SpeciesAnnot {
         uint32_t cds_bp = 0;
     };
     std::unordered_map<uint32_t, GeneLocus> sc_genes;
+    // Multi-copy / co-ortholog gene copies keyed by `(gene_id, ctg_id, locus_lo)`
+    std::vector<GeneLocus> multi_copy_loci;
+    std::unordered_set<uint32_t> any_homolog_gids;
 
     uint32_t get_or_add_ctg(const std::string& cnm) {
         auto it = ctg_to_id.find(cnm);
@@ -200,6 +204,13 @@ struct PerTargetBioStats {
     // Distinct 1-to-1 orthologous genes recovered (>=50% CDS bases aligned to true ortholog)
     uint32_t total_1to1_genes          = 0;
     uint32_t recovered_1to1_genes      = 0;
+
+    // 1-to-many / multi-copy co-ortholog & inclusive homolog evaluation (v4.0 anti-overfitting metric)
+    uint32_t total_1tomany_loci        = 0;
+    uint32_t recovered_1tomany_loci    = 0;
+    uint64_t all_homolog_cds_pairs     = 0;
+    uint64_t all_homolog_true_pairs    = 0;
+    std::vector<uint32_t> multi_locus_hit_bp;
 };
 
 } // namespace
@@ -261,14 +272,46 @@ int main(int argc, char** argv) {
                 cs, ce, gid, static_cast<uint8_t>(is_m), static_cast<uint8_t>(fr5),
                 static_cast<uint8_t>(is_sc), glo, ghi
             });
+            species[s].any_homolog_gids.insert(gid);
             if (is_sc) {
                 auto& gl = species[s].sc_genes[gid];
+                gl.gene_id = gid;
                 gl.ctg_id = cid;
                 gl.lo = glo;
                 gl.hi = ghi;
                 gl.is_minus = static_cast<uint8_t>(is_m);
                 gl.is_sc = 1;
                 gl.cds_bp += (ce - cs);
+            }
+        }
+        // Group multi-copy (`is_sc == 0`) exons into distinct genomic copies `(gid, cid, glo)`
+        {
+            struct CopyKey {
+                uint32_t gid, cid, lo;
+                bool operator==(const CopyKey& o) const noexcept { return gid == o.gid && cid == o.cid && lo == o.lo; }
+            };
+            struct CopyKeyHash {
+                size_t operator()(const CopyKey& k) const noexcept {
+                    return (static_cast<size_t>(k.gid) * 2654435761ULL) ^ (static_cast<size_t>(k.cid) << 16) ^ k.lo;
+                }
+            };
+            std::unordered_map<CopyKey, size_t, CopyKeyHash> copy_idx;
+            for (uint32_t cid = 0; cid < species[s].ctg_exons.size(); ++cid) {
+                for (const auto& ex : species[s].ctg_exons[cid]) {
+                    if (ex.is_single_copy) continue;
+                    CopyKey ck{ex.gene_id, cid, ex.locus_lo};
+                    auto it = copy_idx.find(ck);
+                    if (it == copy_idx.end()) {
+                        size_t slot = species[s].multi_copy_loci.size();
+                        copy_idx.emplace(ck, slot);
+                        species[s].multi_copy_loci.push_back(SpeciesAnnot::GeneLocus{
+                            ex.gene_id, cid, ex.locus_lo, ex.locus_hi, ex.is_minus, 0, ex.end - ex.start
+                        });
+                    } else {
+                        species[s].multi_copy_loci[it->second].cds_bp += (ex.end - ex.start);
+                        species[s].multi_copy_loci[it->second].hi = std::max(species[s].multi_copy_loci[it->second].hi, ex.locus_hi);
+                    }
+                }
             }
         }
         for (auto& vec : species[s].ctg_exons) {
@@ -462,15 +505,51 @@ int main(int argc, char** argv) {
     };
     ExclusiveAudit excl_audit;
 
+    // Index multi-copy target loci `(gid, ctg_id, lo)` whose `gid` also exists in `species[ref_sp]`
+    struct MultiCopyLookupKey {
+        uint32_t gid, cid, lo;
+        bool operator==(const MultiCopyLookupKey& o) const noexcept { return gid == o.gid && cid == o.cid && lo == o.lo; }
+    };
+    struct MultiCopyLookupHash {
+        size_t operator()(const MultiCopyLookupKey& k) const noexcept {
+            return (static_cast<size_t>(k.gid) * 11400714819323198485ULL) ^ (static_cast<size_t>(k.cid) << 17) ^ k.lo;
+        }
+    };
+    std::vector<std::vector<SpeciesAnnot::GeneLocus>> shared_multi_loci(n_sp);
+    std::vector<std::unordered_map<MultiCopyLookupKey, uint32_t, MultiCopyLookupHash>> multi_locus_slot_of(n_sp);
+    for (uint32_t t = 0; t < n_sp; ++t) {
+        if (static_cast<int>(t) == ref_sp) continue;
+        // Include target copies where either target has multi-copy (`!is_sc`) OR ref has multi-copy while target is 1-copy (`many-to-1`)
+        for (const auto& ml : species[t].multi_copy_loci) {
+            if (ml.cds_bp >= 60u && species[ref_sp].any_homolog_gids.count(ml.gene_id)) {
+                uint32_t sl = static_cast<uint32_t>(shared_multi_loci[t].size());
+                shared_multi_loci[t].push_back(ml);
+                multi_locus_slot_of[t].emplace(MultiCopyLookupKey{ml.gene_id, ml.ctg_id, ml.lo}, sl);
+            }
+        }
+        for (const auto& [gid, gl_t] : species[t].sc_genes) {
+            if (gl_t.cds_bp >= 60u && !species[ref_sp].sc_genes.count(gid) && species[ref_sp].any_homolog_gids.count(gid)) {
+                uint32_t sl = static_cast<uint32_t>(shared_multi_loci[t].size());
+                shared_multi_loci[t].push_back(gl_t);
+                multi_locus_slot_of[t].emplace(MultiCopyLookupKey{gid, gl_t.ctg_id, gl_t.lo}, sl);
+            }
+        }
+    }
+
     auto evaluate_maf_file = [&](const std::string& maf_path, bool is_cactus, std::vector<PerTargetBioStats>& stats,
                                  const std::vector<PerTargetBioStats>* cac_ref_stats) {
         stats.assign(n_sp, PerTargetBioStats{});
+        // Per-target deduplicated aligned base intervals per multi-copy locus so multi-row blocks don't double-count!
+        std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> multi_hit_ivs(n_sp);
         for (uint32_t t = 0; t < n_sp; ++t) {
             if (static_cast<int>(t) == ref_sp) continue;
             stats[t].cds_true_hit.assign(total_gal_sc_cds_bp, 0);
             stats[t].cne_any_hit.assign(total_cne_bp, 0);
             stats[t].cne_syntenic_hit.assign(total_cne_bp, 0);
             stats[t].total_1to1_genes = static_cast<uint32_t>(shared_1to1_genes[t].size());
+            stats[t].total_1tomany_loci = static_cast<uint32_t>(shared_multi_loci[t].size());
+            stats[t].multi_locus_hit_bp.assign(shared_multi_loci[t].size(), 0u);
+            multi_hit_ivs[t].resize(shared_multi_loci[t].size());
             stats[t].gal_cne500_total_bp = total_cne_bp;
             stats[t].gal_ucne700_total_bp = total_ucne_bp;
             for (uint32_t cid = 0; cid < gal_sc_exons_by_ctg.size(); ++cid) {
@@ -500,155 +579,176 @@ int main(int argc, char** argv) {
 
         auto flush_blk = [&]() {
             if (blk.size() < 2) { blk.clear(); return; }
-            int ref_i = -1;
-            for (size_t i = 0; i < blk.size(); ++i) {
-                if (blk[i].sp == ref_sp) { ref_i = static_cast<int>(i); break; }
-            }
-            if (ref_i < 0) { blk.clear(); return; }
+            bool first_ref_row = true;
+            for (size_t ref_idx = 0; ref_idx < blk.size(); ++ref_idx) {
+                if (blk[ref_idx].sp != ref_sp) continue;
 
-            const auto& rr = blk[ref_i];
-            size_t ncols = rr.text.size();
-            uint32_t g_bin_base = get_gal_bin_base(rr.ctg, rr.src_sz);
+                const auto& rr = blk[ref_idx];
+                size_t ncols = rr.text.size();
+                uint32_t g_bin_base = get_gal_bin_base(rr.ctg, rr.src_sz);
 
-            const auto* g_sc_vec = (rr.ctg < gal_sc_exons_by_ctg.size()) ? &gal_sc_exons_by_ctg[rr.ctg] : nullptr;
-            const auto* g_cne_vec = (rr.ctg < gal_cnes_by_ctg.size()) ? &gal_cnes_by_ctg[rr.ctg] : nullptr;
-            const auto* g_te_vec  = (rr.ctg < gal_te_by_ctg.size()) ? &gal_te_by_ctg[rr.ctg] : nullptr;
+                const auto* g_sc_vec = (first_ref_row && rr.ctg < gal_sc_exons_by_ctg.size()) ? &gal_sc_exons_by_ctg[rr.ctg] : nullptr;
+                const auto* g_any_ex_vec = (rr.ctg < species[ref_sp].ctg_exons.size()) ? &species[ref_sp].ctg_exons[rr.ctg] : nullptr;
+                const auto* g_cne_vec = (first_ref_row && rr.ctg < gal_cnes_by_ctg.size()) ? &gal_cnes_by_ctg[rr.ctg] : nullptr;
+                const auto* g_te_vec  = (first_ref_row && rr.ctg < gal_te_by_ctg.size()) ? &gal_te_by_ctg[rr.ctg] : nullptr;
 
-            struct GalColInfo {
-                uint32_t pos = 0xFFFFFFFFu;
-                uint32_t gbin = 0xFFFFFFFFu;
-                const GalExonFlat* sc_ex = nullptr;
-                const IndexedCne* cne = nullptr;
-                bool is_te = false;
-                char base = '-';
-            };
-            std::vector<GalColInfo> gcols(ncols);
-            int32_t gp = rr.minus ? (static_cast<int32_t>(rr.fe) - 1) : static_cast<int32_t>(rr.fs);
-            int32_t gstep = rr.minus ? -1 : 1;
-
-            for (size_t c = 0; c < ncols; ++c) {
-                char ch = rr.text[c];
-                if (ch != '-') {
-                    uint32_t p = static_cast<uint32_t>(gp);
-                    gp += gstep;
-                    gcols[c].pos = p;
-                    uint32_t gb = g_bin_base + (p / BIN_BP);
-                    if (gb < MAX_REF_BINS) gcols[c].gbin = gb;
-                    gcols[c].base = static_cast<char>(ch & ~32);
-
-                    if (g_sc_vec && !g_sc_vec->empty()) {
-                        auto it = std::upper_bound(
-                            g_sc_vec->begin(), g_sc_vec->end(), p,
-                            [](uint32_t pv, const GalExonFlat& e) { return pv < e.start; }
-                        );
-                        if (it != g_sc_vec->begin()) {
-                            --it;
-                            if (p >= it->start && p < it->end) gcols[c].sc_ex = &(*it);
-                        }
-                    }
-                    if (!gcols[c].sc_ex && g_cne_vec && !g_cne_vec->empty()) {
-                        auto it = std::upper_bound(
-                            g_cne_vec->begin(), g_cne_vec->end(), p,
-                            [](uint32_t pv, const IndexedCne& e) { return pv < e.start; }
-                        );
-                        if (it != g_cne_vec->begin()) {
-                            --it;
-                            if (p >= it->start && p < it->end) gcols[c].cne = &(*it);
-                        }
-                    }
-                    if (!is_cactus && g_te_vec && !g_te_vec->empty()) {
-                        gcols[c].is_te = in_sorted_ivs(*g_te_vec, p);
-                    }
-                }
-            }
-
-            uint32_t seen_sp = 0;
-            for (size_t ri = 0; ri < blk.size(); ++ri) {
-                const auto& tr = blk[ri];
-                if (tr.sp == ref_sp || tr.text.size() != ncols) continue;
-                bool first_sp_row = ((seen_sp & (1u << tr.sp)) == 0);
-                seen_sp |= (1u << tr.sp);
-
-                auto& st = stats[tr.sp];
-                const auto& shared_set = shared_1to1_genes[tr.sp];
-                const auto* t_ex_vec = (tr.ctg < species[tr.sp].ctg_exons.size()) ? &species[tr.sp].ctg_exons[tr.ctg] : nullptr;
-
-                bool rel_minus = (tr.minus != rr.minus);
-                int32_t tp = tr.minus ? (static_cast<int32_t>(tr.fe) - 1) : static_cast<int32_t>(tr.fs);
-                int32_t tstep = tr.minus ? -1 : 1;
-
-                // Cache synteny check once every 64 columns inside the same block!
-                bool cached_syn = false;
-                size_t next_syn_col = 0;
+                struct GalColInfo {
+                    uint32_t pos = 0xFFFFFFFFu;
+                    uint32_t gbin = 0xFFFFFFFFu;
+                    const GalExonFlat* sc_ex = nullptr;
+                    const ExonAnnot* any_ex = nullptr;
+                    const IndexedCne* cne = nullptr;
+                    bool is_te = false;
+                    char base = '-';
+                };
+                std::vector<GalColInfo> gcols(ncols);
+                int32_t gp = rr.minus ? (static_cast<int32_t>(rr.fe) - 1) : static_cast<int32_t>(rr.fs);
+                int32_t gstep = rr.minus ? -1 : 1;
 
                 for (size_t c = 0; c < ncols; ++c) {
-                    char tch = tr.text[c];
-                    if (tch == '-') continue;
-                    uint32_t tpos = static_cast<uint32_t>(tp);
-                    tp += tstep;
+                    char ch = rr.text[c];
+                    if (ch != '-') {
+                        uint32_t p = static_cast<uint32_t>(gp);
+                        gp += gstep;
+                        gcols[c].pos = p;
+                        uint32_t gb = g_bin_base + (p / BIN_BP);
+                        if (gb < MAX_REF_BINS) gcols[c].gbin = gb;
+                        gcols[c].base = static_cast<char>(ch & ~32);
 
-                    const auto& gc = gcols[c];
-                    if (gc.pos == 0xFFFFFFFFu) continue;
-
-                    if (is_cactus) {
-                        if (gc.gbin != 0xFFFFFFFFu) cac_bin_present[tr.sp][gc.gbin] = 1;
-                    } else if (first_sp_row && gc.gbin != 0xFFFFFFFFu) {
-                        if (c >= next_syn_col) {
-                            cached_syn = is_refseq_syntenic_verified(rr.ctg, gc.pos, tr.sp, tr.ctg, tpos);
-                            next_syn_col = c + 64;
-                        }
-                        if (!cac_bin_present[tr.sp][gc.gbin]) {
-                            ++excl_audit.total_exclusive_pairs;
-                            char tu = static_cast<char>(tch & ~32);
-                            if (gc.base == tu && (tu == 'A' || tu == 'C' || tu == 'G' || tu == 'T')) {
-                                ++excl_audit.base_identical_pairs;
-                            }
-                            if (cached_syn) ++excl_audit.refseq_syntenic_pairs;
-                            if (gc.is_te) ++excl_audit.te_repeat_pairs;
-                        } else {
-                            ++excl_audit.shared_pairs;
-                            if (gc.is_te) ++excl_audit.shared_te_pairs;
-                        }
-                    }
-
-                    // 1. Check 1-to-1 Orthologous CDS Exon Accuracy, Paralog FDR, and Single-Base Codon Phase!
-                    if (gc.sc_ex && shared_set.count(gc.sc_ex->gene_id)) {
-                        const ExonAnnot* tex = t_ex_vec ? find_exon(*t_ex_vec, tpos) : nullptr;
-                        if (tex) {
-                            ++st.cds_to_cds_pairs;
-                            bool expected_rel_minus = (gc.sc_ex->is_minus != tex->is_minus);
-                            if (tex->gene_id == gc.sc_ex->gene_id && rel_minus == expected_rel_minus) {
-                                ++st.cds_true_orth_pairs;
-                                uint32_t flat_idx = gc.sc_ex->flat_off + (gc.pos - gc.sc_ex->start);
-                                st.cds_true_hit[flat_idx] = 1;
-
-                                // Check exact single-base biological codon phase (0, 1, 2)!
-                                uint8_t ph_g = static_cast<uint8_t>((gc.sc_ex->is_minus
-                                    ? (gc.sc_ex->frame5 + (gc.sc_ex->end - 1u - gc.pos))
-                                    : (gc.sc_ex->frame5 + (gc.pos - gc.sc_ex->start))) % 3u);
-                                uint8_t ph_t = codon_phase_of(*tex, tpos);
-                                if (ph_g == ph_t) {
-                                    ++st.cds_in_frame_exact_pairs;
-                                }
-                            } else {
-                                ++st.cds_paralog_wrong_pairs;
+                        if (g_sc_vec && !g_sc_vec->empty()) {
+                            auto it = std::upper_bound(
+                                g_sc_vec->begin(), g_sc_vec->end(), p,
+                                [](uint32_t pv, const GalExonFlat& e) { return pv < e.start; }
+                            );
+                            if (it != g_sc_vec->begin()) {
+                                --it;
+                                if (p >= it->start && p < it->end) gcols[c].sc_ex = &(*it);
                             }
                         }
-                    }
-
-                    // 2. Check 77-Vertebrate Non-Coding Conserved Element (CNE / UCNE) Recall!
-                    if (gc.cne) {
-                        uint32_t c_idx = gc.cne->flat_offset + (gc.pos - gc.cne->start);
-                        st.cne_any_hit[c_idx] = 1;
-                        if (c >= next_syn_col) {
-                            cached_syn = is_refseq_syntenic_verified(rr.ctg, gc.pos, tr.sp, tr.ctg, tpos);
-                            next_syn_col = c + 64;
+                        if (g_any_ex_vec && !g_any_ex_vec->empty()) {
+                            gcols[c].any_ex = find_exon(*g_any_ex_vec, p);
                         }
-                        if (cached_syn) {
-                            st.cne_syntenic_hit[c_idx] = 1;
+                        if (!gcols[c].sc_ex && g_cne_vec && !g_cne_vec->empty()) {
+                            auto it = std::upper_bound(
+                                g_cne_vec->begin(), g_cne_vec->end(), p,
+                                [](uint32_t pv, const IndexedCne& e) { return pv < e.start; }
+                            );
+                            if (it != g_cne_vec->begin()) {
+                                --it;
+                                if (p >= it->start && p < it->end) gcols[c].cne = &(*it);
+                            }
+                        }
+                        if (!is_cactus && first_ref_row && g_te_vec && !g_te_vec->empty()) {
+                            gcols[c].is_te = in_sorted_ivs(*g_te_vec, p);
                         }
                     }
                 }
+
+                uint32_t seen_sp = 0;
+                for (size_t ri = 0; ri < blk.size(); ++ri) {
+                    const auto& tr = blk[ri];
+                    if (tr.sp == ref_sp || tr.text.size() != ncols) continue;
+                    bool first_sp_row = ((seen_sp & (1u << tr.sp)) == 0);
+                    seen_sp |= (1u << tr.sp);
+
+                    auto& st = stats[tr.sp];
+                    const auto& shared_set = shared_1to1_genes[tr.sp];
+                    const auto* t_ex_vec = (tr.ctg < species[tr.sp].ctg_exons.size()) ? &species[tr.sp].ctg_exons[tr.ctg] : nullptr;
+
+                    bool rel_minus = (tr.minus != rr.minus);
+                    int32_t tp = tr.minus ? (static_cast<int32_t>(tr.fe) - 1) : static_cast<int32_t>(tr.fs);
+                    int32_t tstep = tr.minus ? -1 : 1;
+
+                    // Cache synteny check once every 64 columns inside the same block!
+                    bool cached_syn = false;
+                    size_t next_syn_col = 0;
+
+                    for (size_t c = 0; c < ncols; ++c) {
+                        char tch = tr.text[c];
+                        if (tch == '-') continue;
+                        uint32_t tpos = static_cast<uint32_t>(tp);
+                        tp += tstep;
+
+                        const auto& gc = gcols[c];
+                        if (gc.pos == 0xFFFFFFFFu) continue;
+
+                        if (first_ref_row) {
+                            if (is_cactus) {
+                                if (gc.gbin != 0xFFFFFFFFu) cac_bin_present[tr.sp][gc.gbin] = 1;
+                            } else if (first_sp_row && gc.gbin != 0xFFFFFFFFu) {
+                                if (c >= next_syn_col) {
+                                    cached_syn = is_refseq_syntenic_verified(rr.ctg, gc.pos, tr.sp, tr.ctg, tpos);
+                                    next_syn_col = c + 64;
+                                }
+                                if (!cac_bin_present[tr.sp][gc.gbin]) {
+                                    ++excl_audit.total_exclusive_pairs;
+                                    char tu = static_cast<char>(tch & ~32);
+                                    if (gc.base == tu && (tu == 'A' || tu == 'C' || tu == 'G' || tu == 'T')) {
+                                        ++excl_audit.base_identical_pairs;
+                                    }
+                                    if (cached_syn) ++excl_audit.refseq_syntenic_pairs;
+                                    if (gc.is_te) ++excl_audit.te_repeat_pairs;
+                                } else {
+                                    ++excl_audit.shared_pairs;
+                                    if (gc.is_te) ++excl_audit.shared_te_pairs;
+                                }
+                            }
+                        }
+
+                        // 1. Check All-Homolog & Co-Ortholog (`1-to-many` / `many-to-1` / `many-to-many`) Exons!
+                        const ExonAnnot* tex = (t_ex_vec && (gc.sc_ex || gc.any_ex)) ? find_exon(*t_ex_vec, tpos) : nullptr;
+                        if (gc.any_ex && tex) {
+                            ++st.all_homolog_cds_pairs;
+                            bool exp_rm = (gc.any_ex->is_minus != tex->is_minus);
+                            if (tex->gene_id == gc.any_ex->gene_id && rel_minus == exp_rm) {
+                                ++st.all_homolog_true_pairs;
+                                auto it_ml = multi_locus_slot_of[tr.sp].find(MultiCopyLookupKey{tex->gene_id, tr.ctg, tex->locus_lo});
+                                if (it_ml != multi_locus_slot_of[tr.sp].end()) {
+                                    auto& ivs = multi_hit_ivs[tr.sp][it_ml->second];
+                                    if (!ivs.empty() && ivs.back().second == tpos) ivs.back().second = tpos + 1u;
+                                    else if (!ivs.empty() && tpos + 1u == ivs.back().first) ivs.back().first = tpos;
+                                    else ivs.emplace_back(tpos, tpos + 1u);
+                                }
+                            }
+                        }
+                        // 2. Check Strict 1-to-1 Orthologous CDS Exon Accuracy, Paralog FDR, and Single-Base Codon Phase!
+                        if (first_ref_row && gc.sc_ex && shared_set.count(gc.sc_ex->gene_id)) {
+                            if (tex) {
+                                ++st.cds_to_cds_pairs;
+                                bool expected_rel_minus = (gc.sc_ex->is_minus != tex->is_minus);
+                                if (tex->gene_id == gc.sc_ex->gene_id && rel_minus == expected_rel_minus) {
+                                    ++st.cds_true_orth_pairs;
+                                    uint32_t flat_idx = gc.sc_ex->flat_off + (gc.pos - gc.sc_ex->start);
+                                    st.cds_true_hit[flat_idx] = 1;
+
+                                    uint8_t ph_g = static_cast<uint8_t>((gc.sc_ex->is_minus
+                                        ? (gc.sc_ex->frame5 + (gc.sc_ex->end - 1u - gc.pos))
+                                        : (gc.sc_ex->frame5 + (gc.pos - gc.sc_ex->start))) % 3u);
+                                    uint8_t ph_t = codon_phase_of(*tex, tpos);
+                                    if (ph_g == ph_t) {
+                                        ++st.cds_in_frame_exact_pairs;
+                                    }
+                                } else {
+                                    ++st.cds_paralog_wrong_pairs;
+                                }
+                            }
+                        }
+
+                        // 3. Check 77-Vertebrate Non-Coding Conserved Element (CNE / UCNE) Recall!
+                        if (first_ref_row && gc.cne) {
+                            uint32_t c_idx = gc.cne->flat_offset + (gc.pos - gc.cne->start);
+                            st.cne_any_hit[c_idx] = 1;
+                            if (c >= next_syn_col) {
+                                cached_syn = is_refseq_syntenic_verified(rr.ctg, gc.pos, tr.sp, tr.ctg, tpos);
+                                next_syn_col = c + 64;
+                            }
+                            if (cached_syn) {
+                                st.cne_syntenic_hit[c_idx] = 1;
+                            }
+                        }
+                    }
+                }
+                first_ref_row = false;
             }
             blk.clear();
         };
@@ -710,6 +810,17 @@ int main(int argc, char** argv) {
                 uint32_t tot = species[ref_sp].sc_genes[gid].cds_bp;
                 if (tot > 0 && hbp * 2 >= tot) ++stats[t].recovered_1to1_genes;
             }
+            for (size_t sl = 0; sl < shared_multi_loci[t].size(); ++sl) {
+                auto& ivs = multi_hit_ivs[t][sl];
+                if (ivs.empty()) continue;
+                merge_ivs(ivs);
+                uint32_t hbp = 0;
+                for (const auto& [a, b] : ivs) if (b > a) hbp += (b - a);
+                stats[t].multi_locus_hit_bp[sl] = hbp;
+                if (shared_multi_loci[t][sl].cds_bp > 0 && hbp * 2u >= shared_multi_loci[t][sl].cds_bp) {
+                    ++stats[t].recovered_1tomany_loci;
+                }
+            }
             if (cac_ref_stats) {
                 for (uint32_t k = 0; k < total_cne_bp; ++k) {
                     if (stats[t].cne_syntenic_hit[k] && !(*cac_ref_stats)[t].cne_syntenic_hit[k]) {
@@ -739,6 +850,8 @@ int main(int argc, char** argv) {
         uint64_t sum_mic_tot = 0, sum_mic_hit = 0;
         uint64_t sum_cds2cds = 0, sum_orth_p = 0, sum_para_p = 0, sum_frame_p = 0;
         uint64_t sum_genes_tot = 0, sum_genes_rec = 0;
+        uint64_t sum_1tomany_tot = 0, sum_1tomany_rec = 0;
+        uint64_t sum_all_hom_pairs = 0, sum_all_hom_true = 0;
         uint64_t sum_cne_tot = 0, sum_cne_syn = 0, sum_ucne_tot = 0, sum_ucne_syn = 0;
 
         os << "    \"per_species\": [\n";
@@ -776,6 +889,10 @@ int main(int argc, char** argv) {
             sum_frame_p += st.cds_in_frame_exact_pairs;
             sum_genes_tot += st.total_1to1_genes;
             sum_genes_rec += st.recovered_1to1_genes;
+            sum_1tomany_tot += st.total_1tomany_loci;
+            sum_1tomany_rec += st.recovered_1tomany_loci;
+            sum_all_hom_pairs += st.all_homolog_cds_pairs;
+            sum_all_hom_true  += st.all_homolog_true_pairs;
             sum_cne_tot += st.gal_cne500_total_bp;
             sum_cne_syn += cne_syn;
             sum_ucne_tot += st.gal_ucne700_total_bp;
@@ -788,6 +905,10 @@ int main(int argc, char** argv) {
                << "        \"strict_1to1_genes_total\": " << st.total_1to1_genes << ",\n"
                << "        \"strict_1to1_genes_recovered\": " << st.recovered_1to1_genes << ",\n"
                << "        \"strict_1to1_gene_recall_pct\": " << pct(st.recovered_1to1_genes, st.total_1to1_genes) << ",\n"
+               << "        \"co_ortholog_1tomany_loci_total\": " << st.total_1tomany_loci << ",\n"
+               << "        \"co_ortholog_1tomany_loci_recovered\": " << st.recovered_1tomany_loci << ",\n"
+               << "        \"co_ortholog_1tomany_recall_pct\": " << pct(st.recovered_1tomany_loci, st.total_1tomany_loci) << ",\n"
+               << "        \"inclusive_homolog_cds_precision_pct\": " << pct(st.all_homolog_true_pairs, st.all_homolog_cds_pairs) << ",\n"
                << "        \"strict_1to1_cds_recall_pct\": " << pct(cds_hit, st.gal_1to1_total_cds_bp) << ",\n"
                << "        \"high_gc_microchrom_cds_recall_pct\": " << pct(mic_hit, st.gal_1to1_micro_cds_bp) << ",\n"
                << "        \"cds_ortholog_precision_pct\": " << pct(st.cds_true_orth_pairs, st.cds_to_cds_pairs) << ",\n"
@@ -802,6 +923,10 @@ int main(int argc, char** argv) {
            << "      \"total_1to1_species_gene_pairs\": " << sum_genes_tot << ",\n"
            << "      \"recovered_1to1_species_gene_pairs\": " << sum_genes_rec << ",\n"
            << "      \"strict_1to1_gene_recall_pct\": " << pct(sum_genes_rec, sum_genes_tot) << ",\n"
+           << "      \"total_1tomany_co_ortholog_loci\": " << sum_1tomany_tot << ",\n"
+           << "      \"recovered_1tomany_co_ortholog_loci\": " << sum_1tomany_rec << ",\n"
+           << "      \"co_ortholog_1tomany_recall_pct\": " << pct(sum_1tomany_rec, sum_1tomany_tot) << ",\n"
+           << "      \"inclusive_homolog_cds_precision_pct\": " << pct(sum_all_hom_true, sum_all_hom_pairs) << ",\n"
            << "      \"total_1to1_cds_bp_evaluated\": " << sum_cds_tot << ",\n"
            << "      \"true_orthologous_cds_bp_recalled\": " << sum_cds_hit << ",\n"
            << "      \"strict_1to1_cds_recall_pct\": " << pct(sum_cds_hit, sum_cds_tot) << ",\n"
