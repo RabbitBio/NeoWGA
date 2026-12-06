@@ -352,7 +352,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     MINI_CACHE.mkdir(parents=True, exist_ok=True)
     if rebuild_cache:
-        for p in list(MINI_CACHE.glob("*.avian2b")) + list(MINI_CACHE.glob("*.avian3b")):
+        for p in list(MINI_CACHE.glob("*.avian2b")) + list(MINI_CACHE.glob("*.avian3b")) + list(MINI_CACHE.glob("*.avian4b")):
             p.unlink()
 
     idle_gpus = get_idle_gpus()
@@ -360,6 +360,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
     maf_out = Path(str(out_prefix) + ".maf")
     avmsa_out = Path(str(out_prefix) + ".avmsa")
     nwa_out = Path(str(out_prefix) + ".nwa")
+    nwg_out = Path(str(out_prefix) + ".nwg")
     stats_out = Path(str(out_prefix) + ".stats.json")
     bio_json = OUT_DIR / f"{tag}_bio.json"
 
@@ -405,7 +406,7 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
         assert val_json.get("coordinate_or_base_mismatches", 0) == 0, f"MAF coordinate validation failed: {val_json}"
         bio = json.load(open(bio_json))
 
-    for p in ((maf_out, avmsa_out) if keep_nwa else (maf_out, avmsa_out, nwa_out)):
+    for p in ((maf_out, avmsa_out) if keep_nwa else (maf_out, avmsa_out, nwa_out, nwg_out)):
         if p.exists():
             p.unlink()
 
@@ -414,8 +415,11 @@ def run_eval(tag: str, rebuild_cache: bool = False, cpu_only: bool = False, prev
     neo_sp = {x["target_species"]: x for x in bio["AvianWGA"]["per_species"]}
     cac_sp = {x["target_species"]: x for x in bio["Progressive_Cactus_v4_0_0_17h"]["per_species"]}
     tm = st["timings_sec"]
-    s1_t = tm.get("stage1_pan_pillar_sec", tm.get("stage1_synteny_graph_sec", 0.0))
-    s23_t = tm.get("stage2_3_locus_mst_poa_sec", tm.get("stage2b_block_align_sec", 0.0) + tm.get("stage3_block_msa_nw_sec", 0.0))
+    s1_t = tm.get("stage1_quotient_graph_sec", tm.get("stage1_pan_pillar_sec", tm.get("stage1_synteny_graph_sec", 0.0)))
+    s23_t = tm.get(
+        "stage2_pass1_ancestral_pog_sec",
+        tm.get("stage2_3_locus_mst_poa_sec", tm.get("stage2b_block_align_sec", 0.0) + tm.get("stage3_block_msa_nw_sec", 0.0)),
+    ) + tm.get("stage2_pass2_profile_rescue_sec", 0.0)
     print(
         f"[{tag} Summary] Core={tm['core_wga_msa_sec']:.2f}s (S1={s1_t:.2f}s, S2+3={s23_t:.2f}s, RSS={st.get('peak_rss_mb', 0.0):.1f}MB) | "
         f"Genes={neo_agg['recovered_1to1_species_gene_pairs']}/{neo_agg['total_1to1_species_gene_pairs']} "

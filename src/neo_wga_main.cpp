@@ -1,18 +1,21 @@
 // ============================================================================
-// NeoWGA v3.0 — Reference-Free & Species-Tree-Free Multi-Genome Aligner
-//   - Stage 0 (`prep`): Assembly QC Profiling + `.avian3b` 2-bit packed DNA &
-//                       4,096-bucket delta-varint conservation anchor bundles
-//   - Stage 1 (`corridors`): Symmetric O(N) Pan-Pillar Graph + Two-Level
-//                            Co-Partitioning (Macro-Corridors -> Synteny Rooms)
-//                            with ZERO input-order or single-species privilege!
-//   - Stage 2 (`locus-mst`): Per-Room ILS-Aware `Locus-MST` + Clade Soft-Profile
-//                            & Splice-Aware Micro-Exon Homology Engine
-//   - Stage 3 (`poa-nwa`): Iterative Intrinsic-Medoid & Residual Sub-Graph Peeling
-//                          + Bounded-Bubble POA -> Self-Contained `.nwa` Archive
-//   - Instant `<1 ms` `query` & Multi-Viewpoint `export --ref <any_sp | all>`
+// NeoWGA v4.0 — First-Principles Probabilistic Pangenome Quotient Graph Aligner
+//   - Stage 0 (`prep`): `.avian4b` 3-Alphabet Guaranteed-Density Open Syncmers
+//                       (Exact 21-bp + R/Y 24-bp + Unannotated 6-Frame 15-Class AA)
+//                       with `1 <= copy_mult <= 8` & endogenous UCE flags
+//   - Stage 1 (`quotient`): Global Bidirected Quotient Graph Decomposer +
+//                           Topological Intron-Collapsed Retro-Pseudogene Excision +
+//                           Native `1-to-Many` Co-Ortholog Retention (`copy_rank = 0..2`)
+//   - Stage 2 (`pog-2pass`): Dynamic Local NJ Gene Tree `T(x)` + Continuous
+//                            Felsenstein Ancestral POG + Global `PanProfileIndexV4`
+//                            Top-Down Rescue (single-exon contigs & twilight holes)
+//   - Stage 3 (`wfa-mea-nwg`): Dual-Gear `BiAffineWFAV4` + Codon/Splice/GC/CpG
+//                              Forward-Backward Posterior MEA (`P < 0.50` bubbles) ->
+//                              Parallel-ZSTD `.nwg` Graph Archive (`MAF` & `GFA v1.1`)
+//   - Legacy modes preserved for A/B benchmarking: `--v31` (`v3.1`) and `--v25` (`v2.5`)
 // ============================================================================
 
-#include "nwa_archive.hpp"
+#include "prob_ancestral_pog_v4.hpp"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -72,18 +75,18 @@ static std::vector<SeqFileEntry> parse_cactus_seqfile(const std::string& seqfile
 
 static void print_usage(const char* prog) {
     std::cerr
-        << "NeoWGA v3.0 — Reference-Free & Tree-Free Pan-Pillar Locus-MST POA Aligner\n"
+        << "NeoWGA v4.0 — First-Principles Probabilistic Pangenome Quotient Graph Aligner\n"
         << "Usage:\n"
-        << "  1. Full Multi-Genome Alignment (accepts Cactus seqFile; species-order invariant!):\n"
-        << "       " << prog << " run <seqFile.txt> <out_prefix> [--cpu] [-t <threads>] [--cache-dir <dir>] [--nwa-only] [--ref <sp>] [--v25]\n"
-        << "  2. Precompile Single Genome (.fa / .fa.gz -> .avian3b):\n"
-        << "       " << prog << " prep <genome.fa[.gz]> <out.avian3b> --name <sp> [--clade <cl>] [--draft] [-t <threads>]\n"
-        << "  3. Instant Random-Access Locus Slice (<1 ms on .nwa or legacy .avmsa):\n"
-        << "       " << prog << " query <in.nwa|in.avmsa> <species>:<contig>:<start>-<end> [--maf <in.maf>]\n"
-        << "  4. Multi-Viewpoint MAF Projection & Pairwise Export from .nwa (or legacy .avmsa):\n"
-        << "       " << prog << " export <in.nwa> <out.maf> [--ref <species|any>] [-t <threads>]\n"
-        << "       " << prog << " export <in.nwa> <out.maf> --pair <spA> <spB> [-t <threads>]\n"
-        << "       " << prog << " export <in.nwa> <out_dir> --all-pairs [-t <threads>]\n";
+        << "  1. Full Multi-Genome Alignment (100% reference-free, prior-tree-free & SHA-256 permutation-invariant):\n"
+        << "       " << prog << " run <seqFile.txt> <out_prefix> [--cpu] [-t <threads>] [--cache-dir <dir>] [--nwg-only] [--ref <sp>] [--max-copies <1|3>] [--include-ancestral] [--sparse-topology] [--phys-scale <s>] [--v31 | --v25]\n"
+        << "  2. Precompile Single Genome (.fa / .fa.gz -> .avian4b [default] or .avian3b/.avian2b):\n"
+        << "       " << prog << " prep <genome.fa[.gz]> <out.avian4b> --name <sp> [--clade <cl>] [--draft] [-t <threads>]\n"
+        << "  3. Instant Random-Access Locus Slice (<5 ms on .nwg / .nwa / .avmsa; MAF or GFA v1.1):\n"
+        << "       " << prog << " query <in.nwg|in.nwa> <species>:<contig>:<start>-<end> [--gfa]\n"
+        << "  4. Multi-Viewpoint MAF Projection & Pairwise Export from .nwg (or .nwa / .avmsa):\n"
+        << "       " << prog << " export <in.nwg> <out.maf> [--ref <species|any>] [--max-copies <1|3>] [--include-ancestral] [-t <threads>]\n"
+        << "       " << prog << " export <in.nwg> <out.maf> --pair <spA> <spB> [--max-copies <1|3>] [-t <threads>]\n"
+        << "       " << prog << " export <in.nwg> <out_dir> --all-pairs [-t <threads>]\n";
 }
 
 static int cmd_prep(int argc, char** argv) {
@@ -106,6 +109,7 @@ static int cmd_prep(int argc, char** argv) {
     omp_set_num_threads(threads);
 
     bool legacy_2b = (out_bdl.size() > 8 && out_bdl.substr(out_bdl.size() - 8) == ".avian2b");
+    bool legacy_3b = (out_bdl.size() > 8 && out_bdl.substr(out_bdl.size() - 8) == ".avian3b");
     auto t0 = std::chrono::steady_clock::now();
     if (legacy_2b) {
         avian::Genome g = avian::load_genome_streaming_fasta(in_fa, 0, name, clade, is_draft);
@@ -120,7 +124,7 @@ static int cmd_prep(int argc, char** argv) {
                   << g.contigs.size() << " contigs) -> " << out_bdl << " ("
                   << (fs::file_size(out_bdl) / 1e6) << " MB, " << anchors.size() << " anchors) in "
                   << std::fixed << std::setprecision(2) << sec << "s\n";
-    } else {
+    } else if (legacy_3b) {
         avian::Genome g = avian::load_genome_streaming_fasta_packed(in_fa, 0, name, clade, is_draft);
         int base_thresh = (g.total_bp >= 50000000ull) ? 18 : 6;
         g.auto_softmask_repeats_packed(base_thresh);
@@ -130,11 +134,27 @@ static int cmd_prep(int argc, char** argv) {
         g.compute_assembly_qc(dup_frac);
         avian::save_avian3b(out_bdl, g, sk, anchors);
         double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        std::cout << "[NeoWGA v3.0 prep .avian3b] " << name << " (" << std::fixed << std::setprecision(2)
+        std::cout << "[NeoWGA v3.1 prep .avian3b] " << name << " (" << std::fixed << std::setprecision(2)
                   << (g.total_bp / 1e6) << " Mb, " << g.contigs.size() << " scafs, contig_N50="
                   << (g.qc.contig_n50 / 1000) << " kb, q=" << g.qc.quality_weight
                   << ") -> " << out_bdl << " (" << (fs::file_size(out_bdl) / 1e6) << " MB, "
                   << anchors.size() << " varint-anchors) in " << sec << "s\n";
+    } else {
+        avian::Genome g = avian::load_genome_streaming_fasta_packed(in_fa, 0, name, clade, is_draft);
+        int base_thresh = (g.total_bp >= 50000000ull) ? 18 : 6;
+        g.auto_softmask_repeats_packed(base_thresh);
+        avian::GenomeSketch sk = avian::build_genome_sketch(g);
+        avian::Avian4Stats st{};
+        auto anchors = avian::extract_avian4_open_syncmers(g, &st);
+        g.compute_assembly_qc(st.dup_anchor_frac);
+        avian::save_avian4b(out_bdl, g, sk, st, anchors);
+        double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::cout << "[NeoWGA v4.0 prep .avian4b] " << name << " (" << std::fixed << std::setprecision(2)
+                  << (g.total_bp / 1e6) << " Mb, " << g.contigs.size() << " scafs, contig_N50="
+                  << (g.qc.contig_n50 / 1000) << " kb, q=" << g.qc.quality_weight
+                  << ") -> " << out_bdl << " (" << (fs::file_size(out_bdl) / 1e6) << " MB, "
+                  << anchors.size() << " OpenSyncmers [AA6=" << st.g2_aa6_cnt
+                  << ", UCE=" << st.uce_syncmer_cnt << "]) in " << sec << "s\n";
     }
     return 0;
 }
@@ -142,13 +162,9 @@ static int cmd_prep(int argc, char** argv) {
 static std::string resolve_archive_path(const std::string& given_path) {
     if (fs::exists(given_path)) return given_path;
     fs::path p(given_path);
-    if (p.extension() == ".avmsa") {
+    for (const char* ext : {".nwg", ".nwa", ".avmsa"}) {
         fs::path alt = p;
-        alt.replace_extension(".nwa");
-        if (fs::exists(alt)) return alt.string();
-    } else if (p.extension() == ".nwa") {
-        fs::path alt = p;
-        alt.replace_extension(".avmsa");
+        alt.replace_extension(ext);
         if (fs::exists(alt)) return alt.string();
     }
     return given_path;
@@ -159,9 +175,11 @@ static int cmd_query(int argc, char** argv) {
     std::string arch_path = resolve_archive_path(argv[2]);
     std::string region = argv[3];
     std::string maf_override;
+    bool as_gfa = false;
     for (int i = 4; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--maf" && i + 1 < argc) maf_override = argv[++i];
+        else if (a == "--gfa") as_gfa = true;
     }
 
     size_t c1 = region.find(':');
@@ -178,13 +196,16 @@ static int cmd_query(int argc, char** argv) {
     uint32_t qe = static_cast<uint32_t>(std::stoul(coords.substr(dash + 1)));
 
     auto t0 = std::chrono::steady_clock::now();
-    std::string slice = avian::is_nwa_archive_file(arch_path)
-        ? avian::query_nwa_locus(arch_path, sp, ctg, qs, qe)
-        : avian::query_avmsa_locus(arch_path, maf_override, sp, ctg, qs, qe);
+    std::string slice = avian::is_nwg_archive_file(arch_path)
+        ? avian::query_nwg_locus(arch_path, sp, ctg, qs, qe, as_gfa)
+        : (avian::is_nwa_archive_file(arch_path)
+            ? avian::query_nwa_locus(arch_path, sp, ctg, qs, qe)
+            : avian::query_avmsa_locus(arch_path, maf_override, sp, ctg, qs, qe));
     auto t1 = std::chrono::steady_clock::now();
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     std::cout << slice;
-    std::cerr << "[NeoWGA query] Retrieved locus " << region << " in " << std::fixed << std::setprecision(3) << ms << " ms\n";
+    std::cerr << "[NeoWGA query] Retrieved locus " << region << (as_gfa ? " (GFA v1.1)" : " (MAF)")
+              << " in " << std::fixed << std::setprecision(3) << ms << " ms\n";
     return 0;
 }
 
@@ -196,6 +217,8 @@ static int cmd_export_or_reproject(int argc, char** argv) {
     std::string ref_sp;
     std::string pair_a, pair_b;
     bool all_pairs = false;
+    uint8_t max_copies = avian::MAX_V4_COPIES_PER_SP;
+    bool include_ancestral = false;
     int threads = omp_get_max_threads();
 
     for (int i = 4; i < argc; ++i) {
@@ -203,12 +226,48 @@ static int cmd_export_or_reproject(int argc, char** argv) {
         if (a == "--ref" && i + 1 < argc) ref_sp = argv[++i];
         else if (a == "--pair" && i + 2 < argc) { pair_a = argv[++i]; pair_b = argv[++i]; }
         else if (a == "--all-pairs") all_pairs = true;
+        else if (a == "--max-copies" && i + 1 < argc) max_copies = static_cast<uint8_t>(std::clamp(std::stoi(argv[++i]), 1, 8));
+        else if (a == "--include-ancestral") include_ancestral = true;
         else if (a == "--maf" && i + 1 < argc) maf_override = argv[++i];
         else if (a == "-t" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
         else throw std::runtime_error("Unknown or incomplete option in export/reproject: " + a);
     }
     omp_set_num_threads(threads);
     auto t0 = std::chrono::steady_clock::now();
+
+    if (avian::is_nwg_archive_file(arch_path)) {
+        avian::MappedNwgArchive nwg(arch_path);
+        if (!pair_a.empty()) {
+            auto st = avian::export_nwg_to_maf(nwg, pair_a, out_target, max_copies, include_ancestral, pair_b);
+            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::cout << "[NeoWGA v4.0 export --pair " << pair_a << " " << pair_b << "] Wrote " << st.blocks_written
+                      << " pairwise blocks (" << std::fixed << std::setprecision(2) << (st.out_bytes / 1e6)
+                      << " MB) -> " << out_target << " in " << sec << "s\n";
+        } else if (all_pairs) {
+            fs::create_directories(out_target);
+            uint64_t total_files = 0, total_blocks = 0, total_bytes = 0;
+            for (size_t i = 0; i < nwg.species.size(); ++i) {
+                for (size_t j = i + 1; j < nwg.species.size(); ++j) {
+                    std::string fn = (fs::path(out_target) / (nwg.species[i].name + "_vs_" + nwg.species[j].name + ".maf")).string();
+                    auto st = avian::export_nwg_to_maf(nwg, nwg.species[i].name, fn, max_copies, false, nwg.species[j].name);
+                    ++total_files; total_blocks += st.blocks_written; total_bytes += st.out_bytes;
+                }
+            }
+            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::cout << "[NeoWGA v4.0 export --all-pairs] Exported " << total_files << " pairwise MAF files ("
+                      << total_blocks << " blocks, " << std::fixed << std::setprecision(2) << (total_bytes / 1e6)
+                      << " MB) -> " << out_target << "/ in " << sec << "s\n";
+        } else {
+            std::string eff_ref = ref_sp.empty() ? "any" : ref_sp;
+            auto st = avian::export_nwg_to_maf(nwg, eff_ref, out_target, max_copies, include_ancestral);
+            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::cout << "[NeoWGA v4.0 export --ref " << eff_ref << " --max-copies " << static_cast<int>(max_copies)
+                      << "] Wrote " << st.blocks_written << " blocks (" << st.flipped_minus_blocks << " '-' flipped, "
+                      << std::fixed << std::setprecision(2) << (st.out_bytes / 1e6)
+                      << " MB) -> " << out_target << " in " << sec << "s\n";
+        }
+        return 0;
+    }
 
     if (avian::is_nwa_archive_file(arch_path)) {
         avian::MappedNwaArchive nwa(arch_path);
@@ -403,35 +462,335 @@ static int cmd_run_v25_legacy(
 }
 
 // ============================================================================
-// NeoWGA v3.0 Main Runner:
-//   - Canonically sorts species by name (100% permutation-invariant!)
-//   - Uses `.avian3b` 2-bit packed sequences + 4,096-bucket varint anchors
-//   - Streams Macro-Corridors -> `SyntenyRoomV3` -> `Locus-MST` + Residual Peeling
-//     directly into `.nwa` Compressed Archive (+ streaming `.maf` unless `--nwa-only`)
+// NeoWGA v4.0 First-Principles Runner (`cmd_run_v40`):
+//   - Canonically sorts species (`100%` SHA-256 permutation-invariant!)
+//   - Stage 0: `.avian4b` 3-Alphabet Guaranteed-Density Open Syncmers (Exact21, RY24, 6-Frame AA)
+//   - Stage 1: Global Bidirected Quotient Graph + Intron-Collapsed Pseudogene Filter + 1-to-Many Co-Orthologs
+//   - Stage 2: Pass-1 Local NJ `AncestralPOGV4` + Pass-2 Global `PanProfileIndexV4` Top-Down Rescue
+//   - Stage 3: Dual-Gear `BiAffineWFAV4` + Posterior `BiophysMEAV4` (`P < 0.50` bubbles) -> Parallel-ZSTD `.nwg`
 // ============================================================================
+static int cmd_run_v40(
+    std::vector<SeqFileEntry>& entries,
+    const std::string& out_prefix,
+    int threads,
+    const std::string& cache_dir,
+    bool archive_only,
+    const std::string& proj_ref_sp,
+    uint8_t max_copies,
+    bool include_ancestral,
+    bool force_sparse_topology,
+    double phys_scale_override
+) {
+    std::sort(entries.begin(), entries.end(), [](const SeqFileEntry& a, const SeqFileEntry& b) {
+        return a.name < b.name;
+    });
+
+    const size_t N = entries.size();
+    std::vector<avian::Avian4Bundle> bundles(N);
+    auto t_start = std::chrono::steady_clock::now();
+    double prep_new_sec = 0.0;
+    double load_bdl_sec = 0.0;
+
+    for (size_t i = 0; i < N; ++i) {
+        const auto& e = entries[i];
+        bool direct_4b = (e.path.size() > 8 && e.path.substr(e.path.size() - 8) == ".avian4b");
+        std::string cache_4b = cache_dir.empty() ? "" : (cache_dir + "/" + e.name + ".avian4b");
+
+        if (direct_4b) {
+            auto tl0 = std::chrono::steady_clock::now();
+            bundles[i] = avian::load_avian4b_deferred_seq(e.path, static_cast<int>(i));
+            bundles[i].genome.name = e.name;
+            load_bdl_sec += std::chrono::duration<double>(std::chrono::steady_clock::now() - tl0).count();
+        } else if (!cache_4b.empty() && fs::exists(cache_4b) && fs::file_size(cache_4b) > 1024) {
+            auto tl0 = std::chrono::steady_clock::now();
+            bundles[i] = avian::load_avian4b_deferred_seq(cache_4b, static_cast<int>(i));
+            double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - tl0).count();
+            load_bdl_sec += dt;
+            std::cout << "[Stage 0 Load .avian4b] " << e.name << " (" << std::fixed << std::setprecision(2)
+                      << (bundles[i].genome.total_bp / 1e6) << " Mb, " << bundles[i].genome.contigs.size()
+                      << " scafs, q=" << bundles[i].genome.qc.quality_weight << ", "
+                      << bundles[i].anchor_count() << " OpenSyncmers [AA6=" << bundles[i].stats.g2_aa6_cnt
+                      << ", UCE=" << bundles[i].stats.uce_syncmer_cnt << "]) in " << dt << "s\n";
+        } else {
+            auto tp0 = std::chrono::steady_clock::now();
+            avian::Genome g = avian::load_genome_streaming_fasta_packed(e.path, static_cast<int>(i), e.name, e.clade, e.is_draft);
+            int base_thresh = (g.total_bp >= 50000000ull) ? 18 : 6;
+            g.auto_softmask_repeats_packed(base_thresh);
+            avian::GenomeSketch sk = avian::build_genome_sketch(g);
+            avian::Avian4Stats st{};
+            auto anchors = avian::extract_avian4_open_syncmers(g, &st);
+            g.compute_assembly_qc(st.dup_anchor_frac);
+            // Free `softmask` immediately after syncmer extraction (`saves ~1.4 GB` across 10 birds!)
+            for (auto& c : g.contigs) c.softmask.free_memory();
+
+            if (!cache_4b.empty()) {
+                avian::save_avian4b(cache_4b, g, sk, st, anchors);
+                bundles[i] = avian::load_avian4b_deferred_seq(cache_4b, static_cast<int>(i));
+                bundles[i].genome = std::move(g);
+                bundles[i].bdl_path.clear();
+                std::vector<uint64_t>().swap(bundles[i].deferred_ctg_lens);
+                std::vector<uint64_t>().swap(bundles[i].deferred_ctg_w2_offs);
+                std::vector<uint64_t>().swap(bundles[i].deferred_ctg_nmask_offs);
+                std::vector<uint64_t>().swap(bundles[i].deferred_ctg_smask_offs);
+            } else {
+                bundles[i].genome = std::move(g);
+                bundles[i].sketch = std::move(sk);
+                bundles[i].stats  = st;
+                bundles[i].ram_anchors = std::move(anchors);
+            }
+            double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - tp0).count();
+            prep_new_sec += dt;
+            std::cout << "[Stage 0 Prep .avian4b] " << e.name << " (" << std::fixed << std::setprecision(2)
+                      << (bundles[i].genome.total_bp / 1e6) << " Mb, " << bundles[i].genome.contigs.size()
+                      << " scafs, contig_N50=" << (bundles[i].genome.qc.contig_n50 / 1000) << " kb, q="
+                      << bundles[i].genome.qc.quality_weight << ", " << bundles[i].anchor_count()
+                      << " OpenSyncmers [AA6=" << st.g2_aa6_cnt << ", UCE=" << st.uce_syncmer_cnt
+                      << "]) compiled in " << dt << "s\n";
+        }
+    }
+
+    // Dimensionless physical-scale factor from the median input assembly size (birds -> exactly 1.0)
+    {
+        std::vector<uint64_t> gsz(N);
+        for (size_t i = 0; i < N; ++i) gsz[i] = bundles[i].genome.total_bp;
+        avian::configure_phys_scale_v4(gsz, phys_scale_override);
+    }
+    const auto& phys = avian::phys_scale_v4();
+    std::cout << "[Stage 1 Config] topology=" << ((force_sparse_topology || N > 16u) ? "sparse_O(N)" : "dense_all_pairs(N<=16)")
+              << ", G_med=" << std::fixed << std::setprecision(1) << (phys.g_med_bp / 1e6) << " Mb, phys_scale="
+              << std::setprecision(3) << phys.s << (phys.overridden ? " (override)" : "") << std::endl;
+
+    // Stage 1: Global Bidirected Quotient Graph Decomposition + Retro-Pseudogene Excision
+    auto t_s1_0 = std::chrono::steady_clock::now();
+    double def_seq_sec = 0.0;
+    avian::QuotientGraphOptionsV4 qopts;
+    qopts.force_sparse_topology = force_sparse_topology;
+    avian::QuotientGraphResultV4 qres = avian::build_global_quotient_graph_v4(bundles, &def_seq_sec, qopts);
+    const double tear_pct = qres.anchor_pairs_total
+        ? (100.0 * static_cast<double>(qres.anchor_pairs_torn) / static_cast<double>(qres.anchor_pairs_total)) : 0.0;
+    load_bdl_sec += def_seq_sec;
+    double stage1_sec = std::max(0.0, std::chrono::duration<double>(std::chrono::steady_clock::now() - t_s1_0).count() - def_seq_sec);
+
+    std::vector<avian::Genome> genomes(N);
+    for (size_t s = 0; s < N; ++s) {
+        genomes[s] = std::move(bundles[s].genome);
+        for (auto& c : genomes[s].contigs) c.softmask.free_memory();
+        bundles[s].release_mmap();
+    }
+    std::vector<avian::Avian4Bundle>().swap(bundles);
+
+    const size_t n_rooms = qres.rooms.size();
+    std::cout << "[Stage 1 Quotient Graph] mode=BidirectedQuotient_v4.0, medoids=" << qres.div_model.medoids.size()
+              << ", edges=" << qres.sparse_edges_count << ", chains=" << qres.total_chains_kept
+              << ", sync_barriers=" << qres.sync_barriers_placed
+              << ", excised_retro_pseudogenes=" << qres.excised_retro_pseudogenes
+              << ", coortholog_edges=" << qres.retained_coortholog_edges
+              << ", anchor_tearing=" << std::setprecision(3) << tear_pct << "% (" << qres.anchor_pairs_torn
+              << "/" << qres.anchor_pairs_total << ")"
+              << " -> quotient_rooms=" << n_rooms << " in "
+              << std::fixed << std::setprecision(2) << stage1_sec << "s" << std::endl;
+
+    // Stage 2 Pass 1: Parallel Dynamic Local NJ Gene Tree `T(x)` + Continuous Felsenstein `AncestralPOGV4`
+    auto t_p1_0 = std::chrono::steady_clock::now();
+    std::vector<avian::LocusGraphV4> graphs(n_rooms);
+    #pragma omp parallel for schedule(dynamic, 1)
+    for (size_t ri = 0; ri < n_rooms; ++ri) {
+        graphs[ri] = avian::align_quotient_room_pass1_v4(genomes, qres.div_model, qres.rooms[ri]);
+        qres.rooms[ri] = avian::QuotientRoomV4{}; // release room seed_hints immediately!
+    }
+    std::vector<avian::QuotientRoomV4>().swap(qres.rooms);
+    double pass1_pog_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_p1_0).count();
+
+    // Stage 2 Pass 2: Global Top-Down `PanProfileIndexV4` Rescue (Single-Exon Contigs & Long-Branch Holes!)
+    auto t_p2_0 = std::chrono::steady_clock::now();
+    avian::Pass2RescueSummaryV4 rescue_st = avian::run_pass2_global_profile_rescue_v4(
+        genomes, qres.retro_pseudogene_mask, graphs
+    );
+    double pass2_rescue_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_p2_0).count();
+
+    std::cout << "[Stage 2 Two-Pass Ancestral POG] pass1_pog=" << std::fixed << std::setprecision(2) << pass1_pog_sec
+              << "s, pass2_pan_profile_rescue=" << pass2_rescue_sec << "s (rescued_short_contigs="
+              << rescue_st.rescued_short_contigs << ", rescued_ortholog_holes="
+              << rescue_st.rescued_ortholog_holes << ", grafted_segments="
+              << rescue_st.grafted_segments << ")" << std::endl;
+
+    // Compute exact per-species homologous aligned coverage (`is_homologous_block == true`)
+    std::vector<std::vector<std::vector<std::pair<uint32_t, uint32_t>>>> hom_cov(N);
+    for (size_t s = 0; s < N; ++s) hom_cov[s].resize(genomes[s].contigs.size());
+    for (const auto& gr : graphs) {
+        for (const auto& nd : gr.nodes) {
+            if (!nd.is_homologous_block || nd.rows.size() < 2u) continue;
+            for (const auto& r : nd.rows) {
+                hom_cov[r.sp][r.ctg].push_back({r.fwd_start, r.fwd_end});
+            }
+        }
+    }
+    std::vector<uint64_t> sp_aligned_bp(N, 0ULL);
+    std::vector<double>   sp_aligned_pct(N, 0.0);
+    for (size_t s = 0; s < N; ++s) {
+        uint64_t cov = 0ULL;
+        for (auto& ivs : hom_cov[s]) {
+            avian::detail_v4::merge_intervals_inplace_v4(ivs, 0u);
+            for (const auto& [u, v] : ivs) if (v > u) cov += (v - u);
+        }
+        sp_aligned_bp[s] = cov;
+        sp_aligned_pct[s] = genomes[s].total_bp > 0
+            ? (100.0 * static_cast<double>(cov) / static_cast<double>(genomes[s].total_bp))
+            : 0.0;
+    }
+    decltype(hom_cov)().swap(hom_cov);
+
+    // Stage 3B: Parallel ZSTD `.nwg` Graph Archive Serialization + Optional `.maf` Projection!
+    auto t_exp0 = std::chrono::steady_clock::now();
+    std::string out_nwg  = out_prefix + ".nwg";
+    std::string out_maf  = out_prefix + ".maf";
+    std::string out_json = out_prefix + ".stats.json";
+
+    avian::NwgWriteSummary nwg_st = avian::write_nwg_archive_parallel(out_nwg, genomes, graphs);
+    std::vector<avian::LocusGraphV4>().swap(graphs);
+#if defined(__GLIBC__)
+    ::malloc_trim(0);
+#endif
+
+    uint64_t maf_bytes = 0ULL;
+    if (!archive_only) {
+        avian::MappedNwgArchive nwg_rd(out_nwg);
+        auto exp_st = avian::export_nwg_to_maf(
+            nwg_rd, proj_ref_sp.empty() ? "any" : proj_ref_sp, out_maf, max_copies, include_ancestral
+        );
+        maf_bytes = exp_st.out_bytes;
+    }
+    double export_sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_exp0).count();
+    auto t_end = std::chrono::steady_clock::now();
+
+    double core_wga_sec   = stage1_sec + pass1_pog_sec + pass2_rescue_sec;
+    double warm_e2e_sec   = load_bdl_sec + core_wga_sec + export_sec;
+    double total_wall_sec = std::chrono::duration<double>(t_end - t_start).count();
+
+    uint64_t total_input_bp = 0ULL;
+    for (const auto& g : genomes) total_input_bp += g.total_bp;
+
+    struct rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    double peak_rss_mb = static_cast<double>(ru.ru_maxrss) / 1024.0;
+
+    std::ofstream js(out_json);
+    js << std::fixed << std::setprecision(4)
+       << "{\n"
+       << "  \"software\": \"NeoWGA_v4.0\",\n"
+       << "  \"architecture\": \"BidirectedQuotientGraph_TwoPassProbAncestralPOG_DualGearWfaMea_NWG\",\n"
+       << "  \"backend\": \"CPU_AVX512\",\n"
+       << "  \"threads\": " << threads << ",\n"
+       << "  \"num_species\": " << N << ",\n"
+       << "  \"clade_medoids\": " << qres.div_model.medoids.size() << ",\n"
+       << "  \"sparse_synteny_edges\": " << qres.sparse_edges_count << ",\n"
+       << "  \"topology_mode\": \"" << (qres.sparse_topology ? "sparse_O(N)" : "dense_all_pairs") << "\",\n"
+       << "  \"phys_scale\": " << phys.s << ",\n"
+       << "  \"genome_median_bp\": " << phys.g_med_bp << ",\n"
+       << "  \"stage1_anchor_pairs_total\": " << qres.anchor_pairs_total << ",\n"
+       << "  \"stage1_anchor_pairs_torn\": " << qres.anchor_pairs_torn << ",\n"
+       << "  \"stage1_anchor_tearing_pct\": " << tear_pct << ",\n"
+       << "  \"quotient_rooms\": " << n_rooms << ",\n"
+       << "  \"excised_retro_pseudogenes\": " << qres.excised_retro_pseudogenes << ",\n"
+       << "  \"retained_coortholog_edges\": " << qres.retained_coortholog_edges << ",\n"
+       << "  \"rescued_short_contigs\": " << rescue_st.rescued_short_contigs << ",\n"
+       << "  \"rescued_ortholog_holes\": " << rescue_st.rescued_ortholog_holes << ",\n"
+       << "  \"peak_rss_mb\": " << peak_rss_mb << ",\n"
+       << "  \"total_input_bp\": " << total_input_bp << ",\n"
+       << "  \"timings_sec\": {\n"
+       << "    \"prep_cold_fasta_sec\": " << prep_new_sec << ",\n"
+       << "    \"load_avian4b_sec\": " << load_bdl_sec << ",\n"
+       << "    \"stage1_quotient_graph_sec\": " << stage1_sec << ",\n"
+       << "    \"stage2_pass1_ancestral_pog_sec\": " << pass1_pog_sec << ",\n"
+       << "    \"stage2_pass2_profile_rescue_sec\": " << pass2_rescue_sec << ",\n"
+       << "    \"export_nwg_maf_sec\": " << export_sec << ",\n"
+       << "    \"core_wga_msa_sec\": " << core_wga_sec << ",\n"
+       << "    \"warm_end_to_end_sec\": " << warm_e2e_sec << ",\n"
+       << "    \"total_wall_sec\": " << total_wall_sec << "\n"
+       << "  },\n"
+       << "  \"msa_summary\": {\n"
+       << "    \"locus_graphs\": " << nwg_st.num_graphs << ",\n"
+       << "    \"homologous_blocks\": " << nwg_st.hom_blocks << ",\n"
+       << "    \"non_homologous_bubble_nodes\": " << nwg_st.bubble_nodes << ",\n"
+       << "    \"total_alignment_columns\": " << nwg_st.total_hom_cols << ",\n"
+       << "    \"conserved_columns\": " << nwg_st.conserved_cols << ",\n"
+       << "    \"ultraconserved_elements_count\": " << nwg_st.uce_elements << ",\n"
+       << "    \"ultraconserved_elements_bp\": " << nwg_st.uce_bp << ",\n"
+       << "    \"nwg_archive_mb\": " << (nwg_st.nwg_bytes / 1e6) << ",\n"
+       << "    \"maf_size_mb\": " << (maf_bytes / 1e6) << "\n"
+       << "  },\n"
+       << "  \"per_species_coverage\": [\n";
+    for (size_t s = 0; s < N; ++s) {
+        js << "    {\"name\": \"" << genomes[s].name << "\", \"total_bp\": " << genomes[s].total_bp
+           << ", \"contigs\": " << genomes[s].contigs.size()
+           << ", \"contig_n50\": " << genomes[s].qc.contig_n50
+           << ", \"quality_weight\": " << genomes[s].qc.quality_weight
+           << ", \"is_draft\": " << (genomes[s].is_draft ? "true" : "false")
+           << ", \"aligned_bp\": " << sp_aligned_bp[s]
+           << ", \"aligned_mb\": " << (sp_aligned_bp[s] / 1e6)
+           << ", \"aligned_pct\": " << sp_aligned_pct[s] << "}"
+           << (s + 1 < N ? "," : "") << "\n";
+    }
+    js << "  ]\n}\n";
+    js.close();
+
+    std::cout << "\n================ NeoWGA v4.0 Quotient-POG Summary (" << N << " Species, "
+              << std::fixed << std::setprecision(2) << (total_input_bp / 1e6) << " Mb) ================\n"
+              << "  Core WGA+POG Time : " << core_wga_sec << "s (Quotient=" << stage1_sec
+              << "s, Pass1-POG=" << pass1_pog_sec << "s, Pass2-Rescue=" << pass2_rescue_sec
+              << "s, Archive+Export=" << export_sec << "s) | Peak RSS=" << peak_rss_mb << " MB\n"
+              << "  Quotient Graph    : " << qres.sparse_edges_count << " edges -> " << n_rooms
+              << " Rooms (-" << qres.excised_retro_pseudogenes << " retro-pseudogenes, +"
+              << qres.retained_coortholog_edges << " co-orthologs, +" << rescue_st.rescued_short_contigs
+              << " short contigs, +" << rescue_st.rescued_ortholog_holes << " twilight holes)\n"
+              << "  Graph Archive     : " << nwg_st.hom_blocks << " hom-blocks + " << nwg_st.bubble_nodes
+              << " P<0.50 bubbles -> " << (nwg_st.nwg_bytes / 1e6) << " MB .nwg"
+              << (archive_only ? "" : (" + " + std::to_string(maf_bytes / 1e6) + " MB .maf")) << "\n"
+              << "  Conserved Columns : " << nwg_st.conserved_cols << " / " << nwg_st.total_hom_cols
+              << ", Pan-Avian UCEs=" << nwg_st.uce_elements << " (" << (nwg_st.uce_bp / 1e3) << " kb)\n";
+    size_t print_sp = std::min<size_t>(N, 12u);
+    for (size_t s = 0; s < print_sp; ++s) {
+        std::cout << "  - " << std::setw(12) << std::left << genomes[s].name
+                  << ": " << std::setw(8) << std::right << (sp_aligned_bp[s] / 1e6)
+                  << " / " << std::setw(8) << (genomes[s].total_bp / 1e6) << " Mb ("
+                  << std::setprecision(2) << sp_aligned_pct[s] << "%, q=" << genomes[s].qc.quality_weight << ")\n";
+    }
+    return 0;
+}
+
 static int cmd_run(int argc, char** argv) {
     if (argc < 4) { print_usage(argv[0]); return 1; }
     std::string seqfile = argv[2];
     std::string out_prefix = argv[3];
     bool use_gpu = false;
     bool run_v25 = false;
+    bool run_v31 = false;
     bool nwa_only = false;
     std::string proj_ref_sp;
+    uint8_t max_copies = avian::MAX_V4_COPIES_PER_SP;
+    bool include_ancestral = false;
     int threads = omp_get_max_threads();
     std::string cache_dir;
     bool legacy_on2 = false;
+    bool force_sparse_topology = false;
+    double phys_scale_override = 0.0;
 
     for (int i = 4; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--gpu") use_gpu = true;
         else if (a == "--cpu") use_gpu = false;
         else if (a == "--v25") run_v25 = true;
-        else if (a == "--nwa-only") nwa_only = true;
+        else if (a == "--v31" || a == "--v30") run_v31 = true;
+        else if (a == "--nwa-only" || a == "--nwg-only") nwa_only = true;
         else if (a == "--emit-maf") nwa_only = false;
         else if (a == "--ref" && i + 1 < argc) proj_ref_sp = argv[++i];
+        else if (a == "--max-copies" && i + 1 < argc) max_copies = static_cast<uint8_t>(std::clamp(std::stoi(argv[++i]), 1, 8));
+        else if (a == "--include-ancestral") include_ancestral = true;
         else if (a == "-t" && i + 1 < argc) threads = std::max(1, std::stoi(argv[++i]));
         else if (a == "--cache-dir" && i + 1 < argc) cache_dir = argv[++i];
         else if (a == "--legacy-on2") legacy_on2 = true;
+        else if (a == "--sparse-topology") force_sparse_topology = true;
+        else if (a == "--phys-scale" && i + 1 < argc) phys_scale_override = std::stod(argv[++i]);
     }
     omp_set_num_threads(threads);
 
@@ -448,6 +807,10 @@ static int cmd_run(int argc, char** argv) {
 
     if (run_v25) {
         return cmd_run_v25_legacy(entries, out_prefix, use_gpu, threads, cache_dir, legacy_on2);
+    }
+    if (!run_v31) {
+        return cmd_run_v40(entries, out_prefix, threads, cache_dir, nwa_only, proj_ref_sp, max_copies, include_ancestral,
+                           force_sparse_topology, phys_scale_override);
     }
 
     // 1. Canonical Species Ordering: guarantees 100% identical `.nwa` SHA-256 regardless of seqFile line order!

@@ -1,0 +1,92 @@
+{
+  "all_genome_columns": {
+    "true_homologous_pairs": 46133614,
+    "predicted_pairs": 42448429,
+    "exact_tp_pairs": 35662627,
+    "exact_precision_pct": 84.0140,
+    "exact_recall_pct": 77.3029,
+    "exact_f1_pct": 80.5189,
+    "within_3bp_precision_pct": 91.7651
+  },
+  "all_conserved_columns": {
+    "true_homologous_pairs": 3356873,
+    "predicted_pairs": 3330799,
+    "exact_tp_pairs": 3244944,
+    "exact_precision_pct": 97.4224,
+    "exact_recall_pct": 96.6657,
+    "exact_f1_pct": 97.0426,
+    "within_3bp_precision_pct": 98.5670
+  },
+  "uce_columns": {
+    "true_homologous_pairs": 367290,
+    "predicted_pairs": 365219,
+    "exact_tp_pairs": 364669,
+    "exact_precision_pct": 99.8494,
+    "exact_recall_pct": 99.2864,
+    "exact_f1_pct": 99.5671,
+    "within_3bp_precision_pct": 99.9255
+  },
+  "exon_all_columns": {
+    "true_homologous_pairs": 608691,
+    "predicted_pairs": 606511,
+    "exact_tp_pairs": 604683,
+    "exact_precision_pct": 99.6986,
+    "exact_recall_pct": 99.3415,
+    "exact_f1_pct": 99.5198,
+    "within_3bp_precision_pct": 99.9232
+  },
+  "exon_codon_pos12_columns": {
+    "true_homologous_pairs": 405794,
+    "predicted_pairs": 404363,
+    "exact_tp_pairs": 403179,
+    "exact_precision_pct": 99.7072,
+    "exact_recall_pct": 99.3556,
+    "exact_f1_pct": 99.5311,
+    "within_3bp_precision_pct": 99.9251
+  },
+  "exon_wobble_pos3_columns": {
+    "true_homologous_pairs": 202897,
+    "predicted_pairs": 202148,
+    "exact_tp_pairs": 201504,
+    "exact_precision_pct": 99.6814,
+    "exact_recall_pct": 99.3134,
+    "exact_f1_pct": 99.4971,
+    "within_3bp_precision_pct": 99.9194
+  },
+  "cnee_macro_columns": {
+    "true_homologous_pairs": 1667625,
+    "predicted_pairs": 1644261,
+    "exact_tp_pairs": 1605681,
+    "exact_precision_pct": 97.6537,
+    "exact_recall_pct": 96.2855,
+    "exact_f1_pct": 96.9648,
+    "within_3bp_precision_pct": 99.0437
+  },
+  "cnee_micro_gc61_columns": {
+    "true_homologous_pairs": 702611,
+    "predicted_pairs": 684593,
+    "exact_tp_pairs": 659279,
+    "exact_precision_pct": 96.3023,
+    "exact_recall_pct": 93.8327,
+    "exact_f1_pct": 95.0515,
+    "within_3bp_precision_pct": 98.2920
+  },
+  "inversion_columns": {
+    "true_homologous_pairs": 90333,
+    "predicted_pairs": 87200,
+    "exact_tp_pairs": 85537,
+    "exact_precision_pct": 98.0929,
+    "exact_recall_pct": 94.6908,
+    "exact_f1_pct": 96.3618,
+    "within_3bp_precision_pct": 98.9369
+  },
+  "clade_novel_columns": {
+    "true_homologous_pairs": 10656,
+    "predicted_pairs": 30215,
+    "exact_tp_pairs": 10632,
+    "exact_precision_pct": 35.1878,
+    "exact_recall_pct": 99.7748,
+    "exact_f1_pct": 52.0271,
+    "within_3bp_precision_pct": 35.2143
+  }
+}
